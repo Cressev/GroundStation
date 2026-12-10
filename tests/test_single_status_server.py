@@ -81,6 +81,20 @@ def test_imu_launch_matches_bridge_and_never_starts_servo():
     assert all('servo' not in node.get('type') for node in main.findall('node'))
 
 
+def test_uart_defaults_match_physical_pin_19():
+    """UART3 TX on Orange Pi pin 19 must agree in launch and node fallback."""
+    root = Path(__file__).resolve().parents[1]/'catkin_ws_in_fish/single_fish_server'
+    launch = ET.parse(root/'launch/groundstation.launch').getroot()
+    assert launch.find("arg[@name='serial_port']").get('default') == '/dev/ttyS3'
+    tree = ast.parse((root/'scripts/single_status_server.py').read_text(encoding='utf-8'))
+    defaults = [call.args[1].value for call in ast.walk(tree)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == 'get_param' and len(call.args) == 2
+                and isinstance(call.args[0], ast.Constant)
+                and call.args[0].value == '~serial_port']
+    assert defaults == ['/dev/ttyS3']
+
+
 def test_log_bounds_and_root_guard(tmp_path, monkeypatch):
     """Exercise pruning only under a temporary dedicated service log root."""
     source = Path(__file__).resolve().parents[1] / 'catkin_ws_in_fish/single_fish_server/ref/run_service.py'

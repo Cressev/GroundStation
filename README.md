@@ -85,7 +85,9 @@ Pico与STM32已同步更新，104项相关回归、消息与串口转换、五�
 
 Orange Pi 9999现支持Fish_board单关节二进制UART，不再拒绝所有control。**保存数据并重开UI**（双击GroundStation.exe即可），选单尾单目鱼，连10.213.149.196:9999，勾选启用控制后操作键盘。新UI先control_arm再发命令，取消时零指令+stop，收到拒绝/撤权回执会取消勾选。旧UI进程未加载arm逻辑会被拒绝；EXE自身无需重新编译。初次启用会发停止和胸鳍1500，请预留空间。
 
-板端默认/dev/ttyS1、115200 8N1；原双关节ROS工程和STM32固件未改，旧ASCII驱动不启动。默认未arm不开UART、不写PWM。95项回归、真实UI→网络→板端PTY→原Fish_board解析函数验证通过，74帧/444字节无残帧；正式真实UART仅测打开配置、未写入运动指令，**不代表实际收包/PWM或机械动作已验证**。硬件没有固件看门狗，Orange Pi掉电/卡死的软件保护无效。[最新控制说明](catkin_ws_in_fish/single_fish_server/CONTROL.md)。相机和IMU启动配置保留，本次板重启后其设备暂未枚举，不称本轮硬件全部正常。
+板端默认/dev/ttyS3、115200 8N1（2026-12-11按橙线实际接Orange Pi物理19脚UART3_TX修正，STM32端PA10、尾鳍PB3）；原双关节ROS工程和STM32固件未改，旧ASCII驱动不启动。默认未arm不开UART、不写PWM。95项历史回归、真实UI→网络→板端PTY→原Fish_board解析函数验证通过，74帧/444字节无残帧；正式真实UART仅测打开配置、未写入运动指令，**不代表实际收包/PWM或机械动作已验证**。硬件没有固件看门狗，Orange Pi掉电/卡死的软件保护无效。[最新控制说明](catkin_ws_in_fish/single_fish_server/CONTROL.md)。相机和IMU启动配置保留，本次板重启后其设备暂未枚举，不称本轮硬件全部正常。
+
+本轮UART3端口修正的[实施计划](docs/plans/2026-12-11-单目鱼串口与实物接线对齐.md)与[验证记录副本](docs/2026-12-11-single-uart3-validation.md)随仓库存档；正式报告位于工作区docs/test-reports/orangepi/single_uart3_20261211/report.md。
 
 | 本次源文件/工具 | 用途 |
 |---|---|

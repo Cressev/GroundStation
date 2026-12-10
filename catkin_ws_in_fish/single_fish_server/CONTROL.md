@@ -17,7 +17,7 @@ UI键盘→SocketCommunication换行JSON→single_status_server ROS节点→sing
 |---|---|
 | scripts/single_control.py | 完整校验/限幅、六字节二进制编码、互斥同步写入、单控制者、去重、2秒心跳/断线/紧停停止 |
 | scripts/single_status_server.py | TCP分包、IMU、状态回执、50ms独立安全定时器；控制失败及撤权回传UI |
-| launch/groundstation.launch | serial_port默认/dev/ttyS1，server_port9999，bind_host0.0.0.0，enable_control/enable_camera/enable_imu默认true |
+| launch/groundstation.launch | serial_port默认/dev/ttyS3，server_port9999，bind_host0.0.0.0，enable_control/enable_camera/enable_imu默认true |
 | launch/imu.launch | 原HIPNUC驱动，只读传感器；/dev/ttyACM0@115200→/imu_0x91_package |
 | CMakeLists.txt/package.xml | 安装辅助模块和元数据，不需pip安装serial |
 | ref/start_server.sh | source ROS、原传感器devel、flock单例、启动supervisor；开机cron入口不变 |
@@ -26,7 +26,7 @@ UI键盘→SocketCommunication换行JSON→single_status_server ROS节点→sing
 
 ## UART协议和范围
 
-默认/dev/ttyS1、115200、8N1，与原板上串口路径一致，**不证明该路径对应你的实际接线**。UART TX需到STM32 PA10 RX，共地；舵机输出按Fish_board为PB3尾鳍、PA15胸鳍。本轮未验证物理电平/接线。
+默认/dev/ttyS3、115200、8N1。2026-12-11对照用户照片及Orange Pi 5B厂家手册第154页，橙线接物理19脚（GPIO1_C1，UART3_TX_M0）到STM32 PA10 RX；黄色尾鳍线接PB3，符合Fish_board的TIM2_CH2。旧/dev/ttyS1对应UART1，不是照片中的发送脚，因此launch和节点缺省值同步改为ttyS3。绿色地线接头被遮挡，不能凭照片确认导通；必须保证Orange Pi、STM32和舵机电源负极共地。这里只确认端口/引脚映射，不代表STM32收包或PWM已经实测通过。
 
 | 参数 | 帧头 | 示例（十六进制，非ASCII） |
 |---|---|---|
@@ -57,6 +57,6 @@ tail -n 30 ~/groundstation_data/logs/server.log
 
 ## 验收
 
-95项回归；隔离ROS master11321/TCP19999，仅PTY虚拟UART，真实MainWindow 10组键盘输出在Fish_board原CMD_Handle中解析一致。74完整帧/444字节、无残帧，50次重复不增加写入；非法值、紧停、断线、约2.03秒无心跳停止通过。真实ttyS1只验证打开/115200/8N1，未调用write。正式服务仅ping确认未arm、串口未打开、帧数0。
+历史验收：95项回归；隔离ROS master11321/TCP19999，仅PTY虚拟UART，真实MainWindow 10组键盘输出在Fish_board原CMD_Handle中解析一致。74完整帧/444字节、无残帧，50次重复不增加写入；非法值、紧停、断线、约2.03秒无心跳停止通过。此前真实ttyS1只验证打开/115200/8N1，未调用write，不能代表照片中的UART3已经验证。2026-12-11新增端口一致性回归，正式服务改为ttyS3；本轮端口验证不发送运动指令，机械动作仍需现场验收。
 
 复现工具位于GroundStation/ref：pty_single_control_server.py在板端隔离树运行，生成PTY并编译原CMD_Handle作解析器；verify_single_control_ui.py在电脑运行，仅允许19999和/dev/pts，拒绝真实UART。脚本顶部集中配置。完整报告在工作区docs/test-reports/orangepi/single_control_20261210/report.md，不能将软件验收称作真实收包/PWM/动作验收。

@@ -118,7 +118,7 @@ class Server(socketserver.ThreadingTCPServer):
 def main():
     """Start ROS subscribers if the optional message module exists, then TCP."""
     rospy.init_node('single_status_server')
-    control = (ControlLink(SerialTransport(rospy.get_param('~serial_port', '/dev/ttyS1')))
+    control = (ControlLink(SerialTransport(rospy.get_param('~serial_port', '/dev/ttyS3')))
                if rospy.get_param('~enable_control', True) else None)
     state = StatusState(control)
     try:

@@ -2,7 +2,9 @@
 
 ## 当前版本：单关节控制已接通（2026-12-10 23:57）
 
-**不再仅只读。以[CONTROL.md](CONTROL.md)为最新使用/安全说明，下面早期只读部署记录仅保留作历史参考。** 现在ROS服务直接调用新增single_control.py，向/dev/ttyS1@115200发Fish_board的AA/BB/CC/DD…FF六字节帧，不启动不匹配的旧ASCII驱动，不改原fishproject0303或STM32。默认未arm不打开控制UART、不写PWM；勾选启用控制后会发初始停止和胸鳍1500。必须重开电脑UI加载新的单目arm/stop逻辑，EXE不用重编译。
+**不再仅只读。以[CONTROL.md](CONTROL.md)为最新使用/安全说明，下面早期只读部署记录仅保留作历史参考。** 现在ROS服务直接调用新增single_control.py，向/dev/ttyS3@115200发Fish_board的AA/BB/CC/DD…FF六字节帧，不启动不匹配的旧ASCII驱动，不改原fishproject0303或STM32。默认未arm不打开控制UART、不写PWM；勾选启用控制后会发初始停止和胸鳍1500。必须重开电脑UI加载新的单目arm/stop逻辑，EXE不用重编译。
+
+2026-12-11接线对齐：橙线为Orange Pi物理19脚UART3_TX→STM32 PA10，尾鳍黄色信号线为PB3；默认端口从ttyS1修正为ttyS3，launch与节点回退一致。波特率、二进制协议和开机入口不变；绿色地线仍需确认共地，端口配置正确不等同机械动作验收。
 
 新增/变化文件：scripts/single_control.py（协议、限幅、独占UART、会话/心跳安全）；single_status_server.py（TCP直接调用该适配并回传软件状态）；groundstation.launch（serial_port/server_port/bind_host/enable_control/enable_camera参数）；CMakeLists.txt（安装辅助模块）；package.xml（描述）；ref/start_server.sh（说明）；CONTROL.md（最新流程）。其余相机/IMU启动文件、supervisor、自启脚本保持原功能，逐项历史清单见下。
 

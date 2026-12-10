@@ -1,0 +1,12 @@
+<launch>
+  <arg name="port" default="/dev/ttyACM0" />
+  <arg name="baud" default="115200" />
+  <!-- Old driver reads global parameters; publish the exact structured topic consumed by TCP. -->
+  <param name="imu_serial" value="$(arg port)" />
+  <param name="baud_rate" type="int" value="$(arg baud)" />
+  <param name="imu_topic_costom" value="/imu_0x91_package" />
+  <param name="frame_id_costom" value="base_link_hipnuc" />
+  <node pkg="hipnuc_imu" type="serial_hipnuc_msg" name="single_imu" output="screen"
+        launch-prefix="flock -n $(env HOME)/groundstation_data/imu.lock"
+        respawn="true" respawn_delay="3" />
+</launch>

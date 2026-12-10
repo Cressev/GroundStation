@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import pytest
+import xml.etree.ElementTree as ET
 
 
 @pytest.fixture
@@ -55,6 +56,28 @@ def test_no_actuator_api(module):
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
     assert 'Publisher' not in calls
     assert 'Serial' not in calls
+
+
+def test_non_hi91_packet_does_not_fabricate_angles(module):
+    """A 0x92-only composite message must not overwrite attitude with default zeros."""
+    state = module.StatusState()
+    state.imu_callback(SimpleNamespace(hi91_data=SimpleNamespace(tag=0, eul_r=0, eul_p=0, eul_y=0)))
+    assert 'imu' not in state.packet()
+    state.imu_callback(SimpleNamespace(hi91_data=SimpleNamespace(tag=0x91, eul_r=10, eul_p=20, eul_y=30)))
+    state.imu_callback(SimpleNamespace(hi91_data=SimpleNamespace(tag=0, eul_r=0, eul_p=0, eul_y=0)))
+    assert state.packet()['imu']['pitch'] == pytest.approx(0.34906585)
+
+
+def test_imu_launch_matches_bridge_and_never_starts_servo():
+    """Boot entry must enable only the IMU driver and the exact structured topic."""
+    root = Path(__file__).resolve().parents[1]/'catkin_ws_in_fish/single_fish_server/launch'
+    main = ET.parse(root/'groundstation.launch').getroot()
+    assert main.find("arg[@name='enable_imu']").get('default') == 'true'
+    imu = ET.parse(root/'imu.launch').getroot()
+    assert imu.find("param[@name='imu_topic_costom']").get('value') == '/imu_0x91_package'
+    assert [node.get('type') for node in imu.findall('node')] == ['serial_hipnuc_msg']
+    assert 'flock' in imu.find('node').get('launch-prefix')
+    assert all('servo' not in node.get('type') for node in main.findall('node'))
 
 
 def test_log_bounds_and_root_guard(tmp_path, monkeypatch):

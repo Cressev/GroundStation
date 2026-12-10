@@ -1,6 +1,8 @@
 # 单目鱼安全服务验收摘要
 
-2026-12-10部署于wmd上的Orange Pi 5，MAC40:d9:5a:fd:20:34，当前SSH orangepi@10.213.149.196。**仅相机与只读状态通过，不是完整运动控制服务。**
+2026-12-10部署于wmd上的Orange Pi 5，MAC40:d9:5a:fd:20:34，当前SSH orangepi@10.213.149.196。**相机、IMU与只读状态通过，不是完整运动控制服务。**
+
+23:12补充修复：主launch默认包含仅IMU的imu.launch，/dev/ttyACM0@115200→/imu_0x91_package，复用已有驱动且不改原源码。ROS约100Hz，真实TCP/UI 15秒317条新鲜姿态、约21Hz，曲线非零，只有30条ping、无执行器请求。测试截图/CSV在saved_data/single_imu_verification，完整报告位于工作区docs/test-reports/orangepi/single_imu_fix_20261210/report.md。本轮验证同一开机入口服务重启，未再次整板重启。下面是22:35初次部署的历史验收，原“未验证传感器”不代表本次IMU仍无数据。
 
 - 9项离线测试通过：5种控制请求拒绝、无传感器不填零、IMU角度单位/过期、无执行器API、日志边界与目录守卫。
 - 新包使用ROS Noetic launch启动相机9998及只读状态9999，用户cron @reboot，flock防重复；没有串口打开或执行器发布。

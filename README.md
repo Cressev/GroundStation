@@ -81,6 +81,8 @@ Pico与STM32已同步更新，104项相关回归、消息与串口转换、五�
 
 ## 快速启动
 
+2026-12-10 23:12：单目鱼IMU已实际接通（旧驱动未启动且话题不匹配已修复），同一开机入口默认启动只读IMU采集，不启用执行器。ROS约100Hz；15秒真实TCP接收317条姿态，原生UI曲线非零。原UI断开后重新连接即可，不必重编译EXE。新增`launch/imu.launch`（位于catkin_ws_in_fish/single_fish_server）明确复合消息话题和串口；`ref/verify_single_imu_live.py`使用原MainWindow/SocketCommunication，真实接收并截图，只有ping可发，配置顶部IP后直接运行。输出saved_data/single_imu_verification；`tests/test_single_status_server.py`扩为11项，覆盖非0x91过滤和只启动IMU的launch。深度/运动控制依然未验收。[使用说明](catkin_ws_in_fish/single_fish_server/README.md)。
+
 ### Windows双击启动与单目连接档案（2026-12-10）
 
 直接双击本目录 **`GroundStation.exe`**：自动以agentscope的Python运行同目录main.py，先选择鱼体，不用cd/conda/python命令。它是本机轻量启动器（不是内含Python的独立安装包），请留在项目目录；可创建桌面快捷方式，不要只复制EXE。当前自动识别`D:\Programs\anaconda\envs\agentscope\python.exe`及用户目录下anaconda3/miniconda3的同名环境。换电脑或换路径时，可在同目录新建UTF-8的`launcher_python.txt`，只填python.exe完整路径。日志在`saved_data/logs/groundstation_launcher.log`，2MiB轮转保留一个历史文件，启动失败有提示。

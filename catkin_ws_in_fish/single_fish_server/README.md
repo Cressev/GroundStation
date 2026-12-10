@@ -2,18 +2,19 @@
 
 适用本次拉线单目鱼 Orange Pi 5，Wi-Fi MAC `40:d9:5a:fd:20:34`。**不是双目鱼 Pico，也不是旧实验用的另一块 Orange Pi。**
 
-本包提供单目页面相机预览、原有机上录像协议，以及9999只读状态连接。**不提供舵机控制**：这块板原 `fishproject0303` 是双关节 ASCII 串口工程，尚未核对单尾实体固件。所有运动、解锁、停止请求均返回明确拒绝，不建立任何执行器发布器、不打开串口。不要因为地面站显示“已连接”就认为运动控制已验证。
+本包提供单目页面相机预览、原有机上录像协议，以及9999只读状态连接；23:12起已加入HIPNUC IMU驱动。**不提供舵机控制**：这块板原 `fishproject0303` 是双关节 ASCII 串口工程，尚未核对单尾实体固件。所有运动、解锁、停止请求均返回明确拒绝，不建立执行器发布器、不打开运动控制串口。IMU传感器串口/dev/ttyACM0会被驱动打开；不要因为地面站显示“已连接”就认为运动控制已验证。
 
 ## 文件清单
 
 | 文件 | 用途 |
 |---|---|
 | `.gitattributes` | Linux执行脚本与ROS文件固定LF换行，避免Windows克隆后变CRLF |
-| `package.xml` | ROS1包信息，依赖rospy、roslaunch、系统OpenCV |
+| `package.xml` | ROS1包信息，依赖rospy、roslaunch、系统OpenCV及已有hipnuc_imu包 |
 | `CMakeLists.txt` | 可选catkin安装规则；本次直接从源码ROS_PACKAGE_PATH运行 |
-| `scripts/single_status_server.py` | 9999换行JSON状态、可选订阅已有HIPNUC话题、拒绝控制；无读数不填零 |
+| `scripts/single_status_server.py` | 9999换行JSON状态，约20—21Hz独立推送；HIPNUC复合消息只取有效0x91角度转弧度、拒绝控制，无读数不填零 |
 | `scripts/single_camera_stream.py` | 包装相邻`fish_control/scripts/camera_stream_server.py`，沿用9998协议；明确选择V4L2并检查尺寸/首帧，避免本板默认GStreamer误报就绪 |
-| `launch/groundstation.launch` | 仅启动上述两节点，失败3秒后重启；不启动任何串口、传感器或舵机驱动 |
+| `launch/groundstation.launch` | 启动相机/状态，并默认包含仅IMU驱动；enable_imu可关闭，不启动舵机 |
+| `launch/imu.launch` | 复用原hipnuc_imu/serial_hipnuc_msg，/dev/ttyACM0@115200，明确发布/imu_0x91_package；flock防止两个驱动抢串口 |
 | `ref/start_server.sh` | ROS环境、单实例锁和独立日志目录；启动supervisor |
 | `ref/run_service.py` | 调用roslaunch，进程组退出；主日志2MiB×4；每分钟清理本服务ROS日志，仅保留最近3个会话，单个log超过2MiB截断 |
 | `ref/install_autostart.sh` | 幂等安装当前用户cron @reboot，保留其他条目 |
@@ -43,5 +44,13 @@ crontab -l
 4. 地面站选择“单尾单目鱼（orangepi）”，填当前IP（本次10.213.149.196），控制端口9999、相机9998；连接机器鱼后连接相机。可以预览/电脑本地录像，**不要启动运动控制**。机上录像保留`REC_START/REC_STOP`，文件在`~/groundstation_data/onboard_camera_videos/`，用户视频不会自动清除。
 
 5. 排查：`ss -lntp | grep -E '9998|9999'`，`tail -n 50 ~/groundstation_data/logs/server.log`。无传感器驱动运行时，IMU/深度/UWB不可用是实际状态，不是测到0。
+
+## IMU修复与使用
+
+23:12通过现有开机入口重启服务，单独IMU驱动自动启动；没有运行含舵机的旧overall.launch。旧驱动默认话题/imu_package_hipnuc与桥不一致，现由imu.launch明确改为/imu_0x91_package。已有fishproject0303源码未改。
+
+地面站IP不变，旧连接因服务重启断开后重新点“连接”。无需重新编译EXE或重新安装地面站；现有SocketCommunication已能解析姿态。ROS实测约100Hz，TCP约21Hz，15秒317条新鲜姿态，独立原生UI曲线非零。角度在TCP/画布中为弧度，不要当作度。深度/UWB及运动控制仍未验收。
+
+查看驱动：`rostopic info /imu_0x91_package`应有/single_imu发布和/single_status_server订阅；`rostopic hz /imu_0x91_package`约100Hz。需要停用IMU时，在groundstation.launch把enable_imu默认值改false，再重启本服务。只停止/恢复本组PID，不全局pkill ROS。本轮验证的是同一开机入口的服务重启，未再次整板重启。
 
 恢复：删除crontab中本服务标记行即可取消下次启动；只停止`run_service.py`对应PID（TERM会转发退出），不要全局pkill ros。原`~/fishproject0303`未更改，备份位置与实测结果见项目测试报告。

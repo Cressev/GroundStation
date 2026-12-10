@@ -30,6 +30,8 @@ class StatusState:
 
     def imu_callback(self, msg):
         """Convert existing HIPNUC Euler degrees to ground station radians."""
+        if getattr(msg.hi91_data, 'tag', 0x91) != 0x91:
+            return
         values = [math.radians(getattr(msg.hi91_data, key))
                   for key in ('eul_r', 'eul_p', 'eul_y')]
         if not all(math.isfinite(value) for value in values):
@@ -61,12 +63,12 @@ class Handler(socketserver.StreamRequestHandler):
 
     def handle(self):
         """Send status while accepting ping/rejection requests, never motion."""
-        self.request.settimeout(1)
+        self.request.settimeout(.05)  # ~20Hz status even when GUI ping is only 2Hz.
         pending = b''
         deadline = time.monotonic() + 5
         while not rospy.is_shutdown() and time.monotonic() < deadline:
-            self.request.sendall((json.dumps(self.server.state.packet()) + '\n').encode())
             try:
+                self.request.sendall((json.dumps(self.server.state.packet()) + '\n').encode())
                 chunk = self.request.recv(4096)
                 if not chunk:
                     return

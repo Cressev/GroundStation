@@ -1,0 +1,8 @@
+<launch>
+  <!-- Deliberately no serial/servo/sensor driver in this deployment. -->
+  <node pkg="single_fish_server" type="single_status_server.py" name="single_status_server" output="screen" respawn="true" respawn_delay="3" />
+  <node pkg="single_fish_server" type="single_camera_stream.py" name="single_camera_stream" output="screen" respawn="true" respawn_delay="3">
+    <param name="width" value="1280" /><param name="height" value="960" />
+    <param name="fps" value="30" /><param name="stream_fps" value="15" />
+  </node>
+</launch>

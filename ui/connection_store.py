@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """连接档案持久化模块。
 
-用本地 JSON 文件（connections.json，与程序同目录）记录常用连接：
+用本地 JSON 文件（双目connections.json、单目connections_single.json）记录常用连接：
 每条为 {"remark": 备注, "ip": 地址, "port": 端口}。
 不使用数据库；文件读写即完成持久化。IP 很少变动，保存后下拉直选。
 """
@@ -11,14 +11,15 @@ import json
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "connections.json"
+SINGLE_PATH = DEFAULT_PATH.with_name("connections_single.json")
 
 
 class ConnectionStore:
     """连接档案存取（本地 JSON）。"""
 
-    def __init__(self, path=None):
-        """path 为空则用程序目录下 connections.json。"""
-        self.path = Path(path) if path else DEFAULT_PATH
+    def __init__(self, path=None, variant="dual"):
+        """显式path优先，否则按鱼体选择独立文件；旧调用保持双目默认。"""
+        self.path = Path(path) if path else (SINGLE_PATH if variant == "single" else DEFAULT_PATH)
         self.entries = []
         self.load()
 

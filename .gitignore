@@ -24,3 +24,7 @@ parallel_depth_pid_params.json
 parallel_depth_pid_params.tmp
 .runtime/
 saved_data/
+# 单目连接档案由本机用户保存，不提交设备地址。
+connections_single.json
+# 启动器的本机解释器路径覆盖，不提交。
+launcher_python.txt

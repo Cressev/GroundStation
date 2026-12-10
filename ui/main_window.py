@@ -56,8 +56,8 @@ class MainWindow(QMainWindow):
 
         # 机器鱼变体: "dual"=双尾双目鱼(pico) / "single"=单尾单目鱼(orangepi)
         self.variant = variant
-        # 连接档案（本地 JSON，双尾鱼页面使用）
-        self.connection_store = ConnectionStore()
+        # 两种鱼共用档案界面，持久化文件分开，保留原双目档案。
+        self.connection_store = ConnectionStore(variant=self.variant)
 
         # 初始化组件
         self.communication = None
@@ -417,33 +417,34 @@ class MainWindow(QMainWindow):
         self.connection_button = QPushButton("连接")
         self.connection_button.clicked.connect(self._toggle_connection)
 
-        # 双尾鱼：连接档案（备注+IP 本地持久化，下拉直选）
-        self.saved_combo = None
-        self.remark_input = None
-        if self.variant == "dual":
-            saved_layout = QHBoxLayout()
-            saved_layout.addWidget(QLabel("档案:"))
-            self.saved_combo = QComboBox()
-            self.saved_combo.currentIndexChanged.connect(self._on_saved_selected)
-            saved_layout.addWidget(self.saved_combo, 1)
-            connection_layout.addWidget(QLabel("已存:"), 0, 0)
-            connection_layout.addLayout(saved_layout, 0, 1)
+        # 单目/双目：同一套连接档案（备注+IP+端口，下拉直选）。
+        saved_layout = QHBoxLayout()
+        self.saved_combo = QComboBox()
+        self.saved_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.saved_combo.setMinimumContentsLength(10)
+        self.saved_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.saved_combo.currentIndexChanged.connect(self._on_saved_selected)
+        saved_layout.addWidget(self.saved_combo, 1)
+        connection_layout.addWidget(QLabel("已存:"), 0, 0)
+        connection_layout.addLayout(saved_layout, 0, 1)
 
-            remark_row = QHBoxLayout()
-            remark_row.addWidget(QLabel("备注:"))
-            self.remark_input = QLineEdit()
-            self.remark_input.setPlaceholderText("如: 实验室有线")
-            remark_row.addWidget(self.remark_input, 1)
-            self.save_conn_button = QPushButton("保存")
-            self.save_conn_button.setToolTip("以当前备注+IP+端口保存到本地连接档案")
-            self.save_conn_button.clicked.connect(self._save_current_connection)
-            remark_row.addWidget(self.save_conn_button)
-            self.del_conn_button = QPushButton("删除")
-            self.del_conn_button.setToolTip("删除下拉中当前选中的连接档案")
-            self.del_conn_button.clicked.connect(self._delete_saved_connection)
-            remark_row.addWidget(self.del_conn_button)
-            connection_layout.addLayout(remark_row, 1, 0, 1, 2)
-            self._refresh_saved_combo()
+        remark_row = QHBoxLayout()
+        remark_row.addWidget(QLabel("备注:"))
+        self.remark_input = QLineEdit()
+        self.remark_input.setPlaceholderText("如: 实验室有线")
+        remark_row.addWidget(self.remark_input, 1)
+        self.save_conn_button = QPushButton("保存")
+        self.save_conn_button.setFixedWidth(self.save_conn_button.fontMetrics().horizontalAdvance("保存") + 22)
+        self.save_conn_button.setToolTip("以当前备注+IP+端口保存到本地连接档案")
+        self.save_conn_button.clicked.connect(self._save_current_connection)
+        remark_row.addWidget(self.save_conn_button)
+        self.del_conn_button = QPushButton("删除")
+        self.del_conn_button.setFixedWidth(self.del_conn_button.fontMetrics().horizontalAdvance("删除") + 22)
+        self.del_conn_button.setToolTip("删除下拉中当前选中的连接档案")
+        self.del_conn_button.clicked.connect(self._delete_saved_connection)
+        remark_row.addWidget(self.del_conn_button)
+        connection_layout.addLayout(remark_row, 1, 0, 1, 2)
+        self._refresh_saved_combo()
         # 已保存档案的顺序不是最近连接顺序；成功连接记录必须最后恢复。
         self._restore_last_connection()
         
@@ -769,6 +770,8 @@ class MainWindow(QMainWindow):
             return
         self.ip_input.setText(entry["ip"])
         self.port_input.setText(str(entry["port"]))
+        self.remark_input.setText(entry.get("remark") or "")
+        self.saved_combo.setToolTip(self.saved_combo.itemText(index))
 
     def _restore_last_connection(self):
         """恢复当前鱼体最后成功连接的地址；缺失/损坏时保留原默认或档案。"""
@@ -794,6 +797,8 @@ class MainWindow(QMainWindow):
             self.saved_combo.blockSignals(True)
             self.saved_combo.setCurrentIndex(selected)
             self.saved_combo.blockSignals(False)
+            entry = self.saved_combo.itemData(selected)
+            self.remark_input.setText(entry.get('remark') or '' if entry else '')
 
     def _remember_last_connection(self, ip, port):
         """成功连接时立即落盘，按鱼体隔离；保存失败不打断实际连接。"""
@@ -813,8 +818,19 @@ class MainWindow(QMainWindow):
         if not ip:
             QMessageBox.warning(self, "保存失败", "IP 为空，无法保存")
             return
+        try:
+            port = int(port)
+            if not 1 <= port <= 65535:
+                raise ValueError('port out of range')
+        except ValueError:
+            QMessageBox.warning(self, "保存失败", "端口必须是1—65535之间的整数")
+            return
         remark = self.remark_input.text().strip() if self.remark_input else ""
-        self.connection_store.add(remark, ip, int(port))
+        try:
+            self.connection_store.add(remark, ip, port)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存失败", f"连接档案无法写入：{exc}")
+            return
         self._refresh_saved_combo()
         self._log_message(f"已保存连接档案: {remark or '未命名'} {ip}:{port}")
 

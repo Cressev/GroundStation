@@ -81,6 +81,30 @@ Pico与STM32已同步更新，104项相关回归、消息与串口转换、五�
 
 ## 快速启动
 
+### Windows双击启动与单目连接档案（2026-12-10）
+
+直接双击本目录 **`GroundStation.exe`**：自动以agentscope的Python运行同目录main.py，先选择鱼体，不用cd/conda/python命令。它是本机轻量启动器（不是内含Python的独立安装包），请留在项目目录；可创建桌面快捷方式，不要只复制EXE。当前自动识别`D:\Programs\anaconda\envs\agentscope\python.exe`及用户目录下anaconda3/miniconda3的同名环境。换电脑或换路径时，可在同目录新建UTF-8的`launcher_python.txt`，只填python.exe完整路径。日志在`saved_data/logs/groundstation_launcher.log`，2MiB轮转保留一个历史文件，启动失败有提示。
+
+单目现在与双目共用“已存连接、备注、保存、删除、IP、端口”界面。单目档案写`connections_single.json`（本机数据，不提交），双目仍用原`connections.json`，不相互混用。首次填地址/端口与备注后点击保存，下次可下拉选择；成功连接后自动记住该鱼体最后成功地址，启动时优先恢复。只恢复配置，不自动连接，不启用控制；错误端口不会保存。备注较长可以在输入框横向编辑，下拉悬停可看完整地址。
+
+| 新增/修改文件 | 用途 |
+|---|---|
+| `GroundStation.exe` | 已编译Windows图形启动器，无控制台 |
+| `ref/GroundStationLauncher.cs` | 启动器源代码：查找Python、设置工作目录和子进程PATH、日志轮转与错误提示 |
+| `ref/build_launcher.ps1` | 使用Windows自带.NET Framework csc重建EXE；已有EXE先备份到saved_data/launcher_backups |
+| `ref/verify_single_connection_profiles.py` | 独立真实Windows窗口验证档案保存/删除与启动恢复；临时INI/JSON，不联网、不改用户数据 |
+| `tests/test_single_connection_profiles.py` | 单目档案、两鱼分文件、端口校验、连接中禁用及备注恢复回归 |
+| `ui/connection_store.py` | 按variant选择档案文件，原显式path和双目默认调用兼容 |
+| `ui/main_window.py` | 两鱼共用档案控件、端口校验和选择备注同步，原成功连接记忆保持 |
+
+重建启动器（一般不需要，已有EXE可直接使用）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ref/build_launcher.ps1
+```
+
+复核连接UI：`python ref/verify_single_connection_profiles.py`，结果与截图在`saved_data/single_connection_profiles_verification/`。49项相关回归及原生窗口验证通过；EXE从C:\Windows作为工作目录实际启动到鱼体选择框并正常关闭，通过；未连接鱼或测试执行器。现有用户连接/标定/控制JSON保持不变。
+
 单目新板本次实测范围和结果见[验收摘要](docs/2026-12-10-single-server-validation.md)，9项离线回归及重启前后4轮真实视频接收通过；运动与传感器未交付。
 
 2026-10-21本地测距的操作与逐文件说明优先见下节；后面的旧板端协议保留作回退说明。

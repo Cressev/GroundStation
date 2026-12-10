@@ -1,9 +1,19 @@
 <launch>
-  <!-- Read sensors only: never include any servo/actuator launch. -->
+  <!-- Never launch the incompatible old ASCII servo_subscriber. -->
   <arg name="enable_imu" default="true" />
+  <arg name="enable_camera" default="true" />
+  <arg name="enable_control" default="true" />
+  <arg name="serial_port" default="/dev/ttyS1" />
+  <arg name="server_port" default="9999" />
+  <arg name="bind_host" default="0.0.0.0" />
   <include file="$(find single_fish_server)/launch/imu.launch" if="$(arg enable_imu)" />
-  <node pkg="single_fish_server" type="single_status_server.py" name="single_status_server" output="screen" respawn="true" respawn_delay="3" />
-  <node pkg="single_fish_server" type="single_camera_stream.py" name="single_camera_stream" output="screen" respawn="true" respawn_delay="3">
+  <node pkg="single_fish_server" type="single_status_server.py" name="single_status_server" output="screen" respawn="true" respawn_delay="3">
+    <param name="enable_control" value="$(arg enable_control)" />
+    <param name="serial_port" value="$(arg serial_port)" />
+    <param name="server_port" value="$(arg server_port)" />
+    <param name="bind_host" value="$(arg bind_host)" />
+  </node>
+  <node pkg="single_fish_server" type="single_camera_stream.py" name="single_camera_stream" output="screen" respawn="true" respawn_delay="3" if="$(arg enable_camera)">
     <param name="width" value="1280" /><param name="height" value="960" />
     <param name="fps" value="30" /><param name="stream_fps" value="15" />
   </node>

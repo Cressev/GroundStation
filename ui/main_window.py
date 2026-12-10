@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
         self.communication = None
         self._fish_connection_state = "disconnected"
         self._control_armed = False
+        self._single_remote_armed_seen = False
         self.axis_coordinator = None
         self._last_board_depth_state = None
         self._depth_handover_session = None
@@ -1063,6 +1064,13 @@ class MainWindow(QMainWindow):
             self._apply_main_ui_state()
             return False
         if armed:
+            self._single_remote_armed_seen = False
+            arm = getattr(self.communication, 'send_control_arm', None)
+            if callable(arm) and not arm():
+                self._set_control_checkbox(False)
+                self._log_message('控制启用请求发送失败，未启用控制')
+                self._apply_main_ui_state()
+                return False
             if not self.current_controller.activate():
                 self._control_armed = False
                 self._set_control_checkbox(False)
@@ -1390,6 +1398,15 @@ class MainWindow(QMainWindow):
         """Consume only the current connection's telemetry, exclusively on the GUI thread."""
         if source is not self.communication or self._fish_connection_state != 'connected':
             return
+        if self.variant == 'single' and state.get('control_protocol') == 'fish_board_binary_v1':
+            if state.get('control_armed'):
+                self._single_remote_armed_seen = True
+            elif self._control_armed and (self._single_remote_armed_seen or
+                                          state.get('event') == 'control_rejected'):
+                self._set_control_armed(False, send_stop=False)
+                self._single_remote_armed_seen = False
+                self._log_message('板端控制已停止：' + str(state.get('control_error') or
+                    state.get('control_reason') or state.get('message') or '未确认'))
         telemetry = state.get('telemetry')
         self._last_telemetry = telemetry if isinstance(telemetry, dict) else None
         self.system_status_widget.add_sample(telemetry, received_at, state.get('timestamp'))
@@ -1473,6 +1490,9 @@ class MainWindow(QMainWindow):
             stop_cmd.pec_angle = 1500
             stop_cmd.timestamp = time.time()
             self.communication.send_control_command(stop_cmd)
+            disarm = getattr(self.communication, 'send_control_stop', None)
+            if callable(disarm):
+                disarm()
             self._log_message("已发送停止命令")
 
     def _on_enable_control_toggled(self, checked: bool):

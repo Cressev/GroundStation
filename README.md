@@ -81,6 +81,25 @@ Pico与STM32已同步更新，104项相关回归、消息与串口转换、五�
 
 ## 快速启动
 
+### 单关节拉线鱼控制已适配（2026-12-10 23:57，优先于早期只读记录）
+
+Orange Pi 9999现支持Fish_board单关节二进制UART，不再拒绝所有control。**保存数据并重开UI**（双击GroundStation.exe即可），选单尾单目鱼，连10.213.149.196:9999，勾选启用控制后操作键盘。新UI先control_arm再发命令，取消时零指令+stop，收到拒绝/撤权回执会取消勾选。旧UI进程未加载arm逻辑会被拒绝；EXE自身无需重新编译。初次启用会发停止和胸鳍1500，请预留空间。
+
+板端默认/dev/ttyS1、115200 8N1；原双关节ROS工程和STM32固件未改，旧ASCII驱动不启动。默认未arm不开UART、不写PWM。95项回归、真实UI→网络→板端PTY→原Fish_board解析函数验证通过，74帧/444字节无残帧；正式真实UART仅测打开配置、未写入运动指令，**不代表实际收包/PWM或机械动作已验证**。硬件没有固件看门狗，Orange Pi掉电/卡死的软件保护无效。[最新控制说明](catkin_ws_in_fish/single_fish_server/CONTROL.md)。相机和IMU启动配置保留，本次板重启后其设备暂未枚举，不称本轮硬件全部正常。
+
+| 本次源文件/工具 | 用途 |
+|---|---|
+| `catkin_ws_in_fish/single_fish_server/scripts/single_control.py` | Fish_board六字节编码、校验、独占termios UART、单控制会话和失联停止 |
+| `catkin_ws_in_fish/single_fish_server/scripts/single_status_server.py` | ROS节点接收TCP、IMU推送和UART适配调用；独立看门狗；不走旧servo_info_*话题 |
+| `communication/socket_client.py` | 新增单目stop撤权事件；沿用原JSON编码/心跳 |
+| `ui/main_window.py` | 单目arm/stop及板端拒绝/撤权反馈；不改变双目控制分支 |
+| `ref/pty_single_control_server.py` | 板上隔离ROS/PTY服务；读取原Fish_board源码编译CMD_Handle验证捕获字节，不碰真实UART |
+| `ref/verify_single_control_ui.py` | 真实Windows单目MainWindow键盘→板上测试端口19999；必须确认/dev/pts才运行，输出saved_data/single_control_verification |
+| `tests/test_single_control.py` | 编码黄金帧、非法值、安全门闩、并发、去重、串口异常回归 |
+| `tests/test_single_control_ui.py` | 单目arm顺序、失败不启用、反馈取消勾选、stop撤权回归 |
+
+复现板端测试先在独立目录放同版single_fish_server包、原Fish_board main.c命名Fish_board_main.c及pty_single_control_server.py；source ROS和原devel，设置SINGLE_TEST_ROOT为该独立目录，再运行脚本。电脑修改verify_single_control_ui.py顶部IP后直接`python ref/verify_single_control_ui.py`。仅测试，不要把其端口改成9999；普通使用不需这些命令。完整证据和当前限制见工作区docs/test-reports/orangepi/single_control_20261210/report.md。
+
 2026-12-10 23:12：单目鱼IMU已实际接通（旧驱动未启动且话题不匹配已修复），同一开机入口默认启动只读IMU采集，不启用执行器。ROS约100Hz；15秒真实TCP接收317条姿态，原生UI曲线非零。原UI断开后重新连接即可，不必重编译EXE。新增`launch/imu.launch`（位于catkin_ws_in_fish/single_fish_server）明确复合消息话题和串口；`ref/verify_single_imu_live.py`使用原MainWindow/SocketCommunication，真实接收并截图，只有ping可发，配置顶部IP后直接运行。输出saved_data/single_imu_verification；`tests/test_single_status_server.py`扩为11项，覆盖非0x91过滤和只启动IMU的launch。深度/运动控制依然未验收。[使用说明](catkin_ws_in_fish/single_fish_server/README.md)。
 
 ### Windows双击启动与单目连接档案（2026-12-10）

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only single-fish endpoint: no serial writes or actuator publishers."""
+"""Single-fish ROS endpoint: real IMU and optional Fish_board binary UART control."""
 import json
 import math
 import socket
@@ -7,6 +7,7 @@ import socketserver
 import threading
 import time
 import rospy
+from single_control import ControlLink, SerialTransport
 
 
 def command_reply(command):
@@ -21,12 +22,13 @@ def command_reply(command):
 class StatusState:
     """Cache only actual received sensor samples and their monotonic age."""
 
-    def __init__(self):
+    def __init__(self, control=None):
         """Start with no sensor samples, not synthetic zero readings."""
         self.lock = threading.Lock()
         self.imu = None
         self.received = None
         self.sequence = 0
+        self.control = control
 
     def imu_callback(self, msg):
         """Convert existing HIPNUC Euler degrees to ground station radians."""
@@ -55,6 +57,9 @@ class StatusState:
                 result['imu_available'] = age < 2.0
                 if age < 2.0:
                     result['imu'] = dict(self.imu, age_s=age)
+        if self.control is not None:
+            result.update(self.control.snapshot())
+            result['message'] = '单关节Fish_board控制：回执仅证明UART写入，不是STM32反馈'
         return result
 
 
@@ -62,7 +67,15 @@ class Handler(socketserver.StreamRequestHandler):
     """Serve bounded newline JSON with timeout and serialized socket writes."""
 
     def handle(self):
-        """Send status while accepting ping/rejection requests, never motion."""
+        """Serve one client, always stopping its owned control when it disconnects."""
+        try:
+            self.serve_client()
+        finally:
+            if self.server.control is not None:
+                self.server.control.disconnect(self)
+
+    def serve_client(self):
+        """Bound input and dispatch one complete request under the UART control lock."""
         self.request.settimeout(.05)  # ~20Hz status even when GUI ping is only 2Hz.
         pending = b''
         deadline = time.monotonic() + 5
@@ -80,8 +93,13 @@ class Handler(socketserver.StreamRequestHandler):
                     line, pending = pending.split(b'\n', 1)
                     try:
                         command = json.loads(line)
-                        reply = command_reply(command) if isinstance(command, dict) else None
+                        if not isinstance(command, dict):
+                            raise ValueError('Expected JSON object')
+                        reply = (self.server.control.handle(self, command) if self.server.control
+                                 else command_reply(command))
                     except (ValueError, TypeError):
+                        if self.server.control:
+                            self.server.control.disconnect(self)
                         continue
                     if reply:
                         self.request.sendall((json.dumps(reply) + '\n').encode())
@@ -100,19 +118,29 @@ class Server(socketserver.ThreadingTCPServer):
 def main():
     """Start ROS subscribers if the optional message module exists, then TCP."""
     rospy.init_node('single_status_server')
-    state = StatusState()
+    control = (ControlLink(SerialTransport(rospy.get_param('~serial_port', '/dev/ttyS1')))
+               if rospy.get_param('~enable_control', True) else None)
+    state = StatusState(control)
     try:
         from hipnuc_imu.msg import hipnuc_imu_msg
         rospy.Subscriber('/imu_0x91_package', hipnuc_imu_msg,
                          state.imu_callback, queue_size=1)
     except ImportError:
         rospy.logwarn('HIPNUC message module absent; IMU marked unavailable')
-    with Server(('0.0.0.0', 9999), Handler) as server:
+    with Server((rospy.get_param('~bind_host', '0.0.0.0'),
+                 int(rospy.get_param('~server_port', 9999))), Handler) as server:
         server.state = state
+        server.control = control
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         rospy.on_shutdown(server.shutdown)
-        rospy.loginfo('9999 read-only ready; no actuator publishers or serial access')
+        if control:
+            def watchdog(event):
+                """Run fail-safe independently of network status/client threads."""
+                control.watchdog()
+            rospy.Timer(rospy.Duration(.05), watchdog)
+            rospy.on_shutdown(control.shutdown)
+        rospy.loginfo('Single fish server ready; binary_control=%s; UART lazy-open on explicit arm', bool(control))
         rospy.spin()
 
 

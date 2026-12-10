@@ -1,5 +1,15 @@
 # 单目鱼安全服务包
 
+## 当前版本：单关节控制已接通（2026-12-10 23:57）
+
+**不再仅只读。以[CONTROL.md](CONTROL.md)为最新使用/安全说明，下面早期只读部署记录仅保留作历史参考。** 现在ROS服务直接调用新增single_control.py，向/dev/ttyS1@115200发Fish_board的AA/BB/CC/DD…FF六字节帧，不启动不匹配的旧ASCII驱动，不改原fishproject0303或STM32。默认未arm不打开控制UART、不写PWM；勾选启用控制后会发初始停止和胸鳍1500。必须重开电脑UI加载新的单目arm/stop逻辑，EXE不用重编译。
+
+新增/变化文件：scripts/single_control.py（协议、限幅、独占UART、会话/心跳安全）；single_status_server.py（TCP直接调用该适配并回传软件状态）；groundstation.launch（serial_port/server_port/bind_host/enable_control/enable_camera参数）；CMakeLists.txt（安装辅助模块）；package.xml（描述）；ref/start_server.sh（说明）；CONTROL.md（最新流程）。其余相机/IMU启动文件、supervisor、自启脚本保持原功能，逐项历史清单见下。
+
+95项回归、真实UI至Orange Pi PTY虚拟串口、原Fish_board CMD_Handle解析通过；74完整帧/444字节。正式服务已部署且空闲状态UART写入0。**没有验证真实STM32接收、PWM或机械动作，也没有重新烧录固件。** 当前相机/IMU设备未枚举，保留驱动重试，不把它们称为本轮可用。
+
+## 以下为早期部署历史（只读限制已由上节替代）
+
 适用本次拉线单目鱼 Orange Pi 5，Wi-Fi MAC `40:d9:5a:fd:20:34`。**不是双目鱼 Pico，也不是旧实验用的另一块 Orange Pi。**
 
 本包提供单目页面相机预览、原有机上录像协议，以及9999只读状态连接；23:12起已加入HIPNUC IMU驱动。**不提供舵机控制**：这块板原 `fishproject0303` 是双关节 ASCII 串口工程，尚未核对单尾实体固件。所有运动、解锁、停止请求均返回明确拒绝，不建立执行器发布器、不打开运动控制串口。IMU传感器串口/dev/ttyACM0会被驱动打开；不要因为地面站显示“已连接”就认为运动控制已验证。

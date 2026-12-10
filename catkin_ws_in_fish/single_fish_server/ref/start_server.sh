@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single instance, read-only groundstation service. Never starts actuator nodes.
+# Single instance ROS service; binary UART opens only after explicit GUI arm.
 set -e
 TASK_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$HOME/groundstation_data/logs"

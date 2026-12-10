@@ -61,7 +61,7 @@ def main():
         comm.disconnect()
         if video.isRunning() or len(timestamps) < 5 or not states:
             raise RuntimeError('Video/status test incomplete')
-        assert all(s.get('control_available') is False for s in states)
+        assert all(not s.get('control_armed') for s in states)
         frame = frames[-1]
         cv2.imwrite(str(OUTPUT_DIR / f'preview_{trial+1}.jpg'), frame)
         outcomes.append(dict(trial=trial+1, frames=len(timestamps),

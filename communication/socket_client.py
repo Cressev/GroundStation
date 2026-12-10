@@ -183,6 +183,10 @@ class SocketCommunication(FishCommunicationInterface):
     def send_control_arm(self):
         """用户明确重新启动控制时，请求板端撤销紧停锁存。"""
         return self._send_control_event('control_arm')
+
+    def send_control_stop(self):
+        """Latch single-fish disarm after the backwards-compatible zero command."""
+        return self._send_control_event('stop')
     
     def is_alive(self) -> bool:
         """检查连接是否存活"""

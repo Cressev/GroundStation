@@ -13,6 +13,7 @@ def module(monkeypatch):
     """Load only this node with a temporary ROS stub, without any hardware."""
     monkeypatch.setitem(sys.modules, 'rospy', SimpleNamespace())
     source = Path(__file__).resolve().parents[1] / 'catkin_ws_in_fish/single_fish_server/scripts/single_status_server.py'
+    monkeypatch.syspath_prepend(str(source.parent))
     spec = importlib.util.spec_from_file_location('single_status_test', source)
     node = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(node)
@@ -49,8 +50,8 @@ def test_imu_conversion_and_staleness(module):
     assert 'imu' not in state.packet()
 
 
-def test_no_actuator_api(module):
-    """The deployed node cannot publish servo commands or import serial APIs."""
+def test_no_legacy_publishers_or_pyserial(module):
+    """No legacy actuator topics or pyserial; UART ownership stays in the dedicated module."""
     tree = ast.parse(Path(module.__file__).read_text(encoding='utf-8'))
     calls = [n.func.attr for n in ast.walk(tree)
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]

@@ -8,6 +8,7 @@ Main Window Interface
 import sys
 import os
 import time
+import math
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -127,6 +128,11 @@ class MainWindow(QMainWindow):
         self.telemetry_label = QLabel("控制板: --")
         self.telemetry_label.setStyleSheet("color: #2a6496; font-weight: bold;")
         self.status_bar.addPermanentWidget(self.telemetry_label)
+        self.network_label = QLabel("网络：未连接")
+        self.status_bar.addPermanentWidget(self.network_label)
+        self._last_network = None
+        self._last_network_received_at = None
+        self._refresh_network_label()
         self._last_telemetry = None
         self.telemetry_timer = QTimer(self)
         self.telemetry_timer.setInterval(1000)
@@ -201,7 +207,7 @@ class MainWindow(QMainWindow):
         right_panel = QWidget()
         self.right_panel = right_panel
         self._right_sidebar_collapsed = False
-        self._right_sidebar_expanded_width = 300 if self.variant == 'dual' else 280
+        self._right_sidebar_expanded_width = 360 if self.variant == 'dual' else 280
         self._right_sidebar_rail_width = 28
         sidebar_layout = QHBoxLayout(right_panel)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
@@ -271,8 +277,8 @@ class MainWindow(QMainWindow):
         self.main_splitter.addWidget(right_panel)
         self.main_splitter.setCollapsible(2, False)
 
-        # 设置分割器比例 (控制面板:中央区域:右侧栏 = 2:8:2)
-        self.main_splitter.setSizes([360, 760, 280])
+        # 右栏含28px收放轨道；双关节预留适中的完整内容宽度。
+        self.main_splitter.setSizes([360, 760, self._right_sidebar_expanded_width])
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
@@ -570,7 +576,9 @@ class MainWindow(QMainWindow):
         # 键盘控制器
         self.controllers['keyboard'] = KeyboardController(
             enable_kappa=self.variant == 'dual',
-            turn_direction=1)
+            turn_direction=1,
+            enable_phase=self.variant == 'dual',
+            enable_experiments=self.variant == 'dual')
         if self.variant == "dual":
             self.controllers['depth'] = DepthAxisController()
             self.controllers['parallel_depth'] = ParallelDepthController()
@@ -851,7 +859,7 @@ class MainWindow(QMainWindow):
     def _restore_splitter_sizes(self):
         """恢复当前鱼体变体的侧栏宽度，无记录时使用宽松默认值。"""
         total = max(self.main_splitter.width(), self.width() - 30, 900)
-        default_left, default_right = (420, 300) if self.variant == 'dual' else (360, 280)
+        default_left, default_right = (420, 360) if self.variant == 'dual' else (360, 280)
         raw = self._settings.value(f"layout/main_splitter/{self.variant}")
         saved = []
         if isinstance(raw, (list, tuple)):
@@ -863,9 +871,18 @@ class MainWindow(QMainWindow):
             right = int(saved[2]) if len(saved) == 3 else default_right
         except (TypeError, ValueError):
             left, right = default_left, default_right
+        revision_key = f"layout/right_sidebar_default_revision/{self.variant}"
+        migrated = False
+        if self.variant == 'dual' and str(self._settings.value(revision_key, '0')) != '2':
+            if len(saved) == 3 and any(abs(right-old) <= 4 for old in (280, 300)):
+                right = default_right
+                migrated = True
+            self._settings.setValue(revision_key, 2)
         left = max(320, min(left, max(320, total - 640)))
         right = max(170, min(right, max(170, total - left - 420)))
         center = max(420, total - left - right)
+        if migrated:
+            self._settings.setValue(f"layout/main_splitter/{self.variant}", f"{left},{center},{right}")
         collapsed = str(self._settings.value(
             f"layout/right_sidebar_collapsed/{self.variant}", 'false')).lower() == 'true'
         self.set_right_sidebar_collapsed(False, persist=False)
@@ -979,6 +996,7 @@ class MainWindow(QMainWindow):
     def _apply_main_ui_state(self):
         """根据主连接与总控制状态集中刷新主界面可操作性。"""
         state = self._fish_connection_state
+        self._refresh_network_label()
         connected = state == "connected"
         if not connected:
             self._depth_handover_session = None
@@ -1408,11 +1426,16 @@ class MainWindow(QMainWindow):
                 self._log_message('板端控制已停止：' + str(state.get('control_error') or
                     state.get('control_reason') or state.get('message') or '未确认'))
         telemetry = state.get('telemetry')
+        if 'network' in state:
+            network = state['network']
+            self._last_network = dict(network) if isinstance(network, dict) else None
+            self._last_network_received_at = received_at
         self._last_telemetry = telemetry if isinstance(telemetry, dict) else None
         self.system_status_widget.add_sample(telemetry, received_at, state.get('timestamp'))
 
     def _refresh_telemetry_label(self):
         """刷新底栏控制板遥测显示（1Hz，GUI 线程内执行）。"""
+        self._refresh_network_label()
         t = self._last_telemetry
         if not t:
             self.telemetry_label.setText("控制板: --")
@@ -1426,6 +1449,39 @@ class MainWindow(QMainWindow):
         freq_txt = f"{freq}MHz" if freq else "--"
         self.telemetry_label.setText(
             f"控制板  CPU {cpu_txt} | {temp_txt} | 内存 {mem_txt} | 大核 {freq_txt}")
+
+    def _refresh_network_label(self):
+        """显示实际控制接口；过期、旧服务和驱动无效值不冒充实时信号。"""
+        label, color = '网络：状态未提供', '#777777'
+        data = self._last_network
+        if self._fish_connection_state != 'connected':
+            label = '网络：未连接'
+            self._last_network = None
+            self._last_network_received_at = None
+            data = None
+        elif data:
+            try:
+                age = float(data.get('age_s', math.inf))
+                age += max(0., time.monotonic()-self._last_network_received_at)
+            except (TypeError, ValueError, OverflowError):
+                age = math.inf
+            if not math.isfinite(age) or age < 0 or age > 3.:
+                label = '网络：信号已过期'
+            elif data.get('kind') == 'wired':
+                label, color = '网络：有线连接', '#2a6496'
+            elif data.get('kind') == 'wifi':
+                label = 'Wi-Fi：信号未知'
+                rssi = data.get('rssi_dbm')
+                if isinstance(rssi, (float, int)) and not isinstance(rssi, bool) and -127 <= rssi < 0:
+                    bars = '▂▄▆▇' if rssi >= -55 else '▂▄▆' if rssi >= -65 else '▂▄' if rssi >= -75 else '▂'
+                    color = '#238636' if rssi >= -65 else '#a56a00' if rssi >= -75 else '#c0392b'
+                    label = f'Wi-Fi {bars}  {rssi:.0f} dBm'
+        self.network_label.setText(label)
+        self.network_label.setStyleSheet(f'color: {color};')
+        interface = data.get('interface', '--') if data else '--'
+        self.network_label.setToolTip(
+            f'当前控制连接接口：{interface}\n鱼端接收热点的驱动信号值，每秒采样；'
+            '信号格仅作粗略分级，不代表控制延迟或实际上传速率。超过3秒置灰。')
     
     def _on_connection_changed(self, source, connected: bool):
         """连接状态变化回调（在socket工作线程中调用）"""

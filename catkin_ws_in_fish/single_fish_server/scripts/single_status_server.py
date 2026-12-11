@@ -8,6 +8,7 @@ import threading
 import time
 import rospy
 from single_control import ControlLink, SerialTransport
+from network_status import NetworkLinkMonitor
 
 
 def command_reply(command):
@@ -22,13 +23,14 @@ def command_reply(command):
 class StatusState:
     """Cache only actual received sensor samples and their monotonic age."""
 
-    def __init__(self, control=None):
+    def __init__(self, control=None, network=None):
         """Start with no sensor samples, not synthetic zero readings."""
         self.lock = threading.Lock()
         self.imu = None
         self.received = None
         self.sequence = 0
         self.control = control
+        self.network = network
 
     def imu_callback(self, msg):
         """Convert existing HIPNUC Euler degrees to ground station radians."""
@@ -44,7 +46,7 @@ class StatusState:
             self.imu = dict(zip(('roll', 'pitch', 'yaw'), values))
             self.imu.update(sample_id=self.sequence, sample_timestamp=time.time())
 
-    def packet(self):
+    def packet(self, local_ip=None):
         """Expose service capability and fresh IMU only; omit absent depth/UWB."""
         result = {'type': 'state', 'timestamp': time.time(),
                   'server': 'single_fish_server', 'control_available': False,
@@ -60,6 +62,8 @@ class StatusState:
         if self.control is not None:
             result.update(self.control.snapshot())
             result['message'] = '单关节Fish_board控制：回执仅证明UART写入，不是STM32反馈'
+        if self.network is not None and local_ip:
+            result['network'] = self.network.snapshot(local_ip)
         return result
 
 
@@ -81,7 +85,8 @@ class Handler(socketserver.StreamRequestHandler):
         deadline = time.monotonic() + 5
         while not rospy.is_shutdown() and time.monotonic() < deadline:
             try:
-                self.request.sendall((json.dumps(self.server.state.packet()) + '\n').encode())
+                self.request.sendall((json.dumps(self.server.state.packet(
+                    self.request.getsockname()[0])) + '\n').encode())
                 chunk = self.request.recv(4096)
                 if not chunk:
                     return
@@ -120,7 +125,9 @@ def main():
     rospy.init_node('single_status_server')
     control = (ControlLink(SerialTransport(rospy.get_param('~serial_port', '/dev/ttyS3')))
                if rospy.get_param('~enable_control', True) else None)
-    state = StatusState(control)
+    network = NetworkLinkMonitor()
+    rospy.on_shutdown(network.close)
+    state = StatusState(control, network)
     try:
         from hipnuc_imu.msg import hipnuc_imu_msg
         rospy.Subscriber('/imu_0x91_package', hipnuc_imu_msg,

@@ -1,5 +1,11 @@
 # 单目鱼安全服务包
 
+## 2026-12-12 无线信号状态
+
+新增`scripts/network_status.py`，后台按实际TCP本地IP识别接口，约每秒查询iw link或/proc/net/wireless；状态线程只读缓存。node的state新增network（kind/interface/rssi_dbm/age_s）；CMakeLists增加辅助模块安装。没有扫描、重连、ping、控制指令或UART改动。
+
+板上原源码与本地修改前版本一致，备份到`~/groundstation_data/network_backup_20261212_0008/`后更新node与辅助模块。独立采样实测-48/-47dBm；原PID1931与用户连接仍在，**未重启服务，新字段待停止控制后的安全重启或下次开机才生效**。不要重复启动或强停现有控制。
+
 ## 当前版本：单关节控制已接通（2026-12-10 23:57）
 
 **不再仅只读。以[CONTROL.md](CONTROL.md)为最新使用/安全说明，下面早期只读部署记录仅保留作历史参考。** 现在ROS服务直接调用新增single_control.py，向/dev/ttyS3@115200发Fish_board的AA/BB/CC/DD…FF六字节帧，不启动不匹配的旧ASCII驱动，不改原fishproject0303或STM32。默认未arm不打开控制UART、不写PWM；勾选启用控制后会发初始停止和胸鳍1500。必须重开电脑UI加载新的单目arm/stop逻辑，EXE不用重编译。
@@ -24,6 +30,7 @@
 | `package.xml` | ROS1包信息，依赖rospy、roslaunch、系统OpenCV及已有hipnuc_imu包 |
 | `CMakeLists.txt` | 可选catkin安装规则；本次直接从源码ROS_PACKAGE_PATH运行 |
 | `scripts/single_status_server.py` | 9999换行JSON状态，约20—21Hz独立推送；HIPNUC复合消息只取有效0x91角度转弧度、拒绝控制，无读数不填零 |
+| `scripts/network_status.py` | 后台约1Hz只读网络信号，按TCP实际接口区分有线/无线，非阻塞缓存与单调采样年龄 |
 | `scripts/single_camera_stream.py` | 包装相邻`fish_control/scripts/camera_stream_server.py`，沿用9998协议；明确选择V4L2并检查尺寸/首帧，避免本板默认GStreamer误报就绪 |
 | `launch/groundstation.launch` | 启动相机/状态，并默认包含仅IMU驱动；enable_imu可关闭，不启动舵机 |
 | `launch/imu.launch` | 复用原hipnuc_imu/serial_hipnuc_msg，/dev/ttyACM0@115200，明确发布/imu_0x91_package；flock防止两个驱动抢串口 |

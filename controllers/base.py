@@ -63,13 +63,16 @@ class ControllerBase(QObject):
 class KeyboardController(ControllerBase):
     """键盘控制器"""
     
-    def __init__(self, enable_kappa=True, turn_direction=1):
+    def __init__(self, enable_kappa=True, turn_direction=1,
+                 enable_phase=True, enable_experiments=True):
         """初始化键盘；turn_direction仅校准手动左右，保留原始参数实验语义。"""
         super().__init__()
         if turn_direction not in (-1, 1):
             raise ValueError('turn_direction must be -1 or 1')
         self._turn_direction = turn_direction
         self._enable_kappa = bool(enable_kappa)
+        self._enable_phase = bool(enable_phase)
+        self._enable_experiments = bool(enable_experiments)
         self._key_states = {}
         self._experiment = None
         self._control_widget = None
@@ -211,8 +214,9 @@ class KeyboardController(ControllerBase):
         add_spin(6, "fast_turn_bias", "快转", 0.0,
                  CONTROL_LIMITS["tail_offset"]["max"],
                  0.01, " rad")
-        add_spin(7, "tail_phase_diff", "相位差", -6.282, 6.282,
-                 0.1, " rad")
+        if self._enable_phase:
+            add_spin(7, "tail_phase_diff", "相位差", -6.282, 6.282,
+                     0.1, " rad")
         if self._enable_kappa:
             add_spin(8, "tail_kappa", "去程占比 κ", 0.1, 0.9, 0.01, "")
             self._param_inputs["tail_kappa"].setToolTip(
@@ -262,41 +266,42 @@ class KeyboardController(ControllerBase):
 
         layout.addWidget(input_group)
 
-        experiment_group = QGroupBox("自动转弯实验")
-        experiment_layout = QGridLayout(experiment_group)
-        self._experiment_speed = QComboBox()
-        self._experiment_speed.addItem("慢速", "slow")
-        self._experiment_speed.addItem("快速", "fast")
-        self._experiment_kind = QComboBox()
-        self._experiment_kind.addItem("仅偏置", "bias")
-        if self._enable_kappa:
-            self._experiment_kind.addItem("仅 κ（直接使用所设值）", "kappa")
-        self._experiment_direction = QComboBox()
-        self._experiment_direction.addItem("负偏置", -1)
-        self._experiment_direction.addItem("正偏置", 1)
-        self._experiment_straight = NoWheelDoubleSpinBox()
-        self._experiment_straight.setRange(0.1, 300.0)
-        self._experiment_straight.setValue(5.0)
-        self._experiment_straight.setSuffix(" s")
-        self._experiment_turn = NoWheelDoubleSpinBox()
-        self._experiment_turn.setRange(0.1, 300.0)
-        self._experiment_turn.setValue(5.0)
-        self._experiment_turn.setSuffix(" s")
-        for row, (label, control) in enumerate((("速度", self._experiment_speed),
-                ("实验类型", self._experiment_kind), ("偏置方向", self._experiment_direction),
-                ("直游时长", self._experiment_straight), ("转弯时长", self._experiment_turn))):
-            experiment_layout.addWidget(QLabel(label), row, 0)
-            experiment_layout.addWidget(control, row, 1)
-        start_experiment = QPushButton("开始自动实验")
-        start_experiment.clicked.connect(self._start_experiment_from_widget)
-        stop_experiment = QPushButton("停止实验")
-        stop_experiment.clicked.connect(self.stop_motion)
-        experiment_layout.addWidget(start_experiment, 5, 0)
-        experiment_layout.addWidget(stop_experiment, 5, 1)
-        self._experiment_label = QLabel("实验状态：未运行")
-        self._experiment_label.setWordWrap(True)
-        experiment_layout.addWidget(self._experiment_label, 6, 0, 1, 2)
-        layout.addWidget(experiment_group)
+        if self._enable_experiments:
+            experiment_group = QGroupBox("自动转弯实验")
+            experiment_layout = QGridLayout(experiment_group)
+            self._experiment_speed = QComboBox()
+            self._experiment_speed.addItem("慢速", "slow")
+            self._experiment_speed.addItem("快速", "fast")
+            self._experiment_kind = QComboBox()
+            self._experiment_kind.addItem("仅偏置", "bias")
+            if self._enable_kappa:
+                self._experiment_kind.addItem("仅 κ（直接使用所设值）", "kappa")
+            self._experiment_direction = QComboBox()
+            self._experiment_direction.addItem("负偏置", -1)
+            self._experiment_direction.addItem("正偏置", 1)
+            self._experiment_straight = NoWheelDoubleSpinBox()
+            self._experiment_straight.setRange(0.1, 300.0)
+            self._experiment_straight.setValue(5.0)
+            self._experiment_straight.setSuffix(" s")
+            self._experiment_turn = NoWheelDoubleSpinBox()
+            self._experiment_turn.setRange(0.1, 300.0)
+            self._experiment_turn.setValue(5.0)
+            self._experiment_turn.setSuffix(" s")
+            for row, (label, control) in enumerate((("速度", self._experiment_speed),
+                    ("实验类型", self._experiment_kind), ("偏置方向", self._experiment_direction),
+                    ("直游时长", self._experiment_straight), ("转弯时长", self._experiment_turn))):
+                experiment_layout.addWidget(QLabel(label), row, 0)
+                experiment_layout.addWidget(control, row, 1)
+            start_experiment = QPushButton("开始自动实验")
+            start_experiment.clicked.connect(self._start_experiment_from_widget)
+            stop_experiment = QPushButton("停止实验")
+            stop_experiment.clicked.connect(self.stop_motion)
+            experiment_layout.addWidget(start_experiment, 5, 0)
+            experiment_layout.addWidget(stop_experiment, 5, 1)
+            self._experiment_label = QLabel("实验状态：未运行")
+            self._experiment_label.setWordWrap(True)
+            experiment_layout.addWidget(self._experiment_label, 6, 0, 1, 2)
+            layout.addWidget(experiment_group)
         
         # 当前参数显示
         params_group = QGroupBox("当前控制参数")
@@ -386,7 +391,8 @@ class KeyboardController(ControllerBase):
             fast_frequency=self._param_inputs["fast_frequency"].value(),
             fast_amplitude=self._param_inputs["fast_amplitude"].value(),
             fast_turn_bias=self._param_inputs["fast_turn_bias"].value(),
-            tail_phase_diff=self._param_inputs["tail_phase_diff"].value(),
+            tail_phase_diff=(self._param_inputs["tail_phase_diff"].value()
+                             if self._enable_phase else self._keyboard_params["tail_phase_diff"]),
             tail_kappa=(self._param_inputs["tail_kappa"].value() if self._enable_kappa
                         else self._keyboard_params["tail_kappa"]),
             turn_mode=(self._turn_mode_input.currentData() if self._enable_kappa
@@ -468,6 +474,10 @@ class KeyboardController(ControllerBase):
             self.status_changed.emit(f"控制参数保存失败: {e}")
 
     def _start_experiment_from_widget(self):
+        """仅在鱼型支持且控制已启动时开启定时实验。"""
+        if not self._enable_experiments:
+            self.status_changed.emit("当前鱼型不提供自动转弯实验")
+            return
         if not self._active:
             self.status_changed.emit("请先连接机器鱼并启动键盘航向控制")
             return

@@ -1,5 +1,26 @@
 ﻿# 机器鱼地面站 GroundStation（PyQt5）
 
+## 2026-12-12 两鱼布局与实时无线信号
+
+双关节右栏默认360逻辑像素（含收起轨道），旧280/300附近默认值首次迁移；保留自定义宽度及收起状态，窄屏保留中央画布空间。单关节键盘页不创建自动转弯实验及相位差输入，其他参数应用正常；双关节对应功能不变。
+
+两种鱼底部新增信号格＋dBm：鱼端后台约1Hz采样，沿原9999状态连接上报，按实际TCP接口判断Wi-Fi/有线；UI每秒更新，超过3秒置灰，旧服务显示状态未提供。信号格不是延迟/吞吐/距离。未改STM32、UART协议或心跳。
+
+**生效边界：** 停止控制、保存数据后重开地面站。单关节板源码已备份更新，但用户连接仍在，未重启运行服务，新字段待下次安全重启/正常开机生效；Pico本轮SSH超时，尚未部署。不能只更新电脑就取得鱼端信号。[使用与部署说明](docs/2026-12-12-variant-network.md)。
+
+| 本次文件 | 作用 |
+|---|---|
+| `ui/main_window.py` | 右栏默认宽度迁移、按鱼型开启能力、信号标签及过期/断链处理 |
+| `controllers/base.py` | 独立相位差/实验开关，不创建单关节不适用控件，保留参数兼容 |
+| `catkin_ws_in_fish/single_fish_server/scripts/network_status.py` | Linux只读网络采样、后台缓存及采样年龄 |
+| `catkin_ws_in_fish/single_fish_server/scripts/single_status_server.py` | 单关节state附带实际控制接口的network缓存 |
+| `board_support/pico_control/` | 双关节控制桥及同版采样器镜像，用于部署与Git回溯 |
+| `ref/verify_variant_network_ui.py` | 原生Windows离线窗口、临时配置、假通信/假手柄，不连接实鱼 |
+| `tests/test_variant_network_ui.py` | 两鱼控件、迁移/手动记忆、Wi-Fi/有线/旧服务/过期/断链回归 |
+| `tests/test_network_status.py` | dBm解析、质量值排除、缓存、接口选择及两种服务适配 |
+
+复现：在本目录激活agentscope后运行`python ref/verify_variant_network_ui.py`，预期输出`sockets_opened=false`及`personal_json_unchanged=true`。截图位于工作区`docs/test-reports/pico/variant_network_20261212/assets/`，其中信号为合成值。
+
 ## 2026-11-22 恢复两条双尾鱼统一键盘方向
 
 用户重新实测确认两条双尾鱼在上次反转后均左右相反，因此撤销双尾主窗口的反向选项，统一使用`turn_direction=1`：A/a、Shift+A为基础偏置−转向量，D/d、Shift+D为基础偏置＋转向量；仅κ/组合模式恢复左设定κ、右1−设定κ。W前进、停止、基础校准偏置、胸鳍、快慢幅频、Xbox、自主控制、单尾及自动实验直接数值均不变。不按Pico IP分支，不修改板端。停止控制、保存数据后重开地面站生效；无需重启Pico或烧录STM32。[当前说明和历史](docs/2026-11-21-keyboard-direction.md)、[实施计划](docs/plans/2026-11-22-restore-keyboard-direction.md)。

@@ -2,6 +2,8 @@
 
 ## 2026-12-12 无线信号状态
 
+2026-12-12 01:49执行权限修复：状态节点文件曾为664，导致重启后roslaunch无法启动、9999未监听。现在ref/start_server.sh取得单实例锁后、启动ROS前，明确对single_status_server.py和single_camera_stream.py设置所有者执行位；失败即退出。Git也记录这两个节点为可执行。复制/上传仍须检查权限，不能只验证已有进程在线。通过原入口重启服务，不改节点源码/协议/UART/cron，不发送控制帧；不等于整板冷启动或机械动作验收。
+
 新增`scripts/network_status.py`，后台按实际TCP本地IP识别接口，约每秒查询iw link或/proc/net/wireless；状态线程只读缓存。node的state新增network（kind/interface/rssi_dbm/age_s）；CMakeLists增加辅助模块安装。没有扫描、重连、ping、控制指令或UART改动。
 
 板上原源码与本地修改前版本一致，备份到`~/groundstation_data/network_backup_20261212_0008/`后更新node与辅助模块。独立采样实测-48/-47dBm；原PID1931与用户连接仍在，**未重启服务，新字段待停止控制后的安全重启或下次开机才生效**。不要重复启动或强停现有控制。
@@ -34,7 +36,7 @@
 | `scripts/single_camera_stream.py` | 包装相邻`fish_control/scripts/camera_stream_server.py`，沿用9998协议；明确选择V4L2并检查尺寸/首帧，避免本板默认GStreamer误报就绪 |
 | `launch/groundstation.launch` | 启动相机/状态，并默认包含仅IMU驱动；enable_imu可关闭，不启动舵机 |
 | `launch/imu.launch` | 复用原hipnuc_imu/serial_hipnuc_msg，/dev/ttyACM0@115200，明确发布/imu_0x91_package；flock防止两个驱动抢串口 |
-| `ref/start_server.sh` | ROS环境、单实例锁和独立日志目录；启动supervisor |
+| `ref/start_server.sh` | ROS环境、单实例锁、两个ROS节点执行位修复和独立日志目录；启动supervisor |
 | `ref/run_service.py` | 调用roslaunch，进程组退出；主日志2MiB×4；每分钟清理本服务ROS日志，仅保留最近3个会话，单个log超过2MiB截断 |
 | `ref/install_autostart.sh` | 幂等安装当前用户cron @reboot，保留其他条目 |
 | `launch/README.md` | launch参数与安全边界 |

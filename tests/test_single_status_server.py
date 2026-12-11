@@ -95,6 +95,18 @@ def test_uart_defaults_match_physical_pin_19():
     assert defaults == ['/dev/ttyS3']
 
 
+def test_boot_entry_restores_ros_node_execute_permission():
+    """Repair only explicit ROS entrypoints before launch, under the singleton lock."""
+    root = Path(__file__).resolve().parents[1]/'catkin_ws_in_fish/single_fish_server'
+    script = (root/'ref/start_server.sh').read_text(encoding='utf-8')
+    expected = ('chmod u+x "$TASK_ROOT/single_fish_server/scripts/single_status_server.py" '
+                '"$TASK_ROOT/single_fish_server/scripts/single_camera_stream.py"')
+    assert expected in script
+    assert script.index('flock -n 9') < script.index(expected)
+    assert script.index(expected) < script.index('source /opt/ros/noetic/setup.bash')
+    assert 'set -e' in script
+
+
 def test_log_bounds_and_root_guard(tmp_path, monkeypatch):
     """Exercise pruning only under a temporary dedicated service log root."""
     source = Path(__file__).resolve().parents[1] / 'catkin_ws_in_fish/single_fish_server/ref/run_service.py'

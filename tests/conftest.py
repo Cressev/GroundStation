@@ -5,6 +5,12 @@ from PyQt5.QtCore import QSettings
 
 
 @pytest.fixture(autouse=True)
+def isolated_keyboard_parameters(monkeypatch, tmp_path):
+    """Never let UI construction migrate or edit real per-fish parameter files."""
+    monkeypatch.setattr('controllers.base.PARAMS_FILE', str(tmp_path/'keyboard_params.json'))
+
+
+@pytest.fixture(autouse=True)
 def isolated_stereo_settings(monkeypatch, tmp_path):
     """Use one temporary INI per test, shared only by that test's widget instances."""
     path = str(tmp_path/'stereo-settings.ini')

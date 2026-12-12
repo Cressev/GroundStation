@@ -28,3 +28,7 @@ saved_data/
 connections_single.json
 # 启动器的本机解释器路径覆盖，不提交。
 launcher_python.txt
+# 两种鱼的本机控制参数独立保存，原旧文件保留作迁移来源。
+keyboard_params_single.json
+keyboard_params_dual.json
+.keyboard_params_*.tmp

@@ -1,5 +1,24 @@
 ﻿# 机器鱼地面站 GroundStation（PyQt5）
 
+## 2026-12-12 单双关节键盘参数独立保存
+
+单关节使用`keyboard_params_single.json`，双关节使用`keyboard_params_dual.json`。两边点击“应用参数”只保存各自文件，重开后分别恢复，互不覆盖；Xbox/PID仍用原独立存储，不改控制算法、启停和胸鳍即时脉宽规则。
+
+首次分离时，将旧`keyboard_params.json`的同一快照分别初始化缺少的新文件；已有独立文件绝不覆盖，旧文件不删除、不再由新版UI写入。旧文件后来变化不会重新覆盖两边；某一独立文件损坏只回退默认值并提示，不借另一条鱼的数据。临时文件原子替换可避免保存失败截断旧参数。
+
+本机现有参数已备份并迁移，两份初值一致但文件独立，原文件SHA保持不变。**先停止控制、保存数据，再关闭并重新打开两种鱼的旧窗口；旧进程不会热加载新路径。无需更新或重启鱼端。** 两份新参数属于本机数据，已加入.gitignore，不提交个人调参。
+
+| 本次文件 | 用途 |
+|---|---|
+| `controllers/base.py` | variant选文件、仅首次迁移、原子保存及保存失败提示；未指定variant的旧工具兼容原入口 |
+| `ui/main_window.py` | 两种正式UI显式传入鱼型，并显示参数文件读取/迁移异常 |
+| `tests/conftest.py` | 自动将键盘参数路径重定向临时目录，防止UI回归迁移用户文件 |
+| `tests/test_keyboard_variant_persistence.py` | 迁移、互不覆盖/重启、已有文件优先、旧文件变化、损坏及保存失败测试 |
+| `ref/verify_keyboard_variant_persistence.py` | 真Windows Qt、临时配置和假设备，保存1.7/2.7Hz后重建两鱼窗口，不联网 |
+| `docs/plans/2026-12-12-按鱼型分离键盘参数.md` | 实施与安全验证计划 |
+
+复现：在地面站目录、agentscope运行`python ref/verify_keyboard_variant_persistence.py`，预期`personal_json_unchanged=true`、`legacy_unchanged=true`，重启观测分别1.7/2.7Hz。正式软件验证报告在工作区`docs/test-reports/pico/keyboard_variants_20261212/report.md`。
+
 ## 2026-12-12 两鱼布局与实时无线信号
 
 01:52单目服务连接故障已修复：状态节点失去执行位导致重启后9999未启动，原启动入口现自动修复两个ROS节点执行位，Git也保存执行位。9999/9998及IMU/Wi-Fi真实反馈恢复，默认未arm、UART写入0。无需重烧或重装，重新连接即可。[修复记录](docs/2026-12-12-single-permissions-validation.md)、[实施计划](docs/plans/2026-12-12-单目服务执行权限修复.md)。正式报告位于工作区docs/test-reports/orangepi/single_permission_fix_20261212/report.md；此前“单板待重启”仅为旧快照，本轮新字段已实测生效。
@@ -214,7 +233,7 @@ D为三维距离，Z为光轴深度，单位cm，不是水面深度传感器数�
 | `ref/install_local_pyav_runtime.py` | 为当前 Python 3.10 安装隔离 PyAV 到项目运行库，已有目录拒绝覆盖 |
 | `ref/verify_npz_selection.py` | 不联网的真Qt验证：临时INI隔离真实偏好，三份真实NPZ、历史双目、后台计算、鼠标标点、单目PNG、启动恢复与丢失文件阻断、切回默认，输出摘要和截图 |
 | `tests/test_host_stereo.py` | 半包/坏包/标定/失效generation、点击直映射、XYZ清理、可见标记、单目保存；左右目并排渲染/右目内容/右目点击不测距；画布默认/放大/复位、比例居中、滚轮/滚动、坐标及保存尺寸不变回归 |
-| `tests/conftest.py` | NPZ偏好测试统一使用临时INI，测试不得污染用户注册表中的选择 |
+| `tests/conftest.py` | NPZ偏好统一使用临时INI，键盘参数统一使用临时目录；不污染用户注册表或参数文件 |
 | `ui/numeric_inputs.py` | 禁滚轮整数/浮点框及控制类型下拉框，滚轮转交最近滚动区；保留点击/Tab、键盘、数字按钮和编辑；集成控制区可选动态最小宽度，完整显示数字/单位并适应字体变化 |
 | `tests/test_control_no_wheel.py` | 8项Qt事件回归：键盘9项、深度含键盘18项、Xbox13项数字参数禁滚轮，聚焦/未聚焦、文本子控件、触控板、键盘/按钮及父页面滚动 |
 | `ref/verify_control_no_wheel.py` | 真Windows窗口离线验证三控制页40项数字参数，逐项检查页面滚动、数值不变、键盘与编辑；不启控制、不连板、不保存参数，输出截图和JSON |

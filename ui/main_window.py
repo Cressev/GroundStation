@@ -578,7 +578,11 @@ class MainWindow(QMainWindow):
             enable_kappa=self.variant == 'dual',
             turn_direction=1,
             enable_phase=self.variant == 'dual',
-            enable_experiments=self.variant == 'dual')
+            enable_experiments=self.variant == 'dual',
+            variant=self.variant)
+        warning = self.controllers['keyboard']._parameter_storage_warning
+        if warning:
+            self._log_message(warning)
         if self.variant == "dual":
             self.controllers['depth'] = DepthAxisController()
             self.controllers['parallel_depth'] = ParallelDepthController()

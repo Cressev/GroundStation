@@ -12,6 +12,8 @@ from typing import Dict, Any
 import json
 import math
 import time
+import tempfile
+from pathlib import Path
 
 import sys
 import os
@@ -20,10 +22,34 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from communication.base import ControlCommand
 from config import KEYBOARD_MAPPING, CONTROL_LIMITS, KEYBOARD_CONTROL_DEFAULTS
 
-# 控制参数持久化文件(项目根目录), 下次启动自动加载
+# 旧参数迁移来源；正式UI按variant使用独立文件，旧工具入口保持兼容。
 PARAMS_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "keyboard_params.json")
+
+
+def write_keyboard_parameters(path, parameters, create_only=False):
+    """Atomically save one independent file; migration never replaces existing data."""
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                prefix=f'.{path.stem}_', suffix='.tmp', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(parameters, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if create_only:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+        else:
+            os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
 
 class ControllerBase(QObject):
     """控制器基类"""
@@ -64,9 +90,19 @@ class KeyboardController(ControllerBase):
     """键盘控制器"""
     
     def __init__(self, enable_kappa=True, turn_direction=1,
-                 enable_phase=True, enable_experiments=True):
-        """初始化键盘；turn_direction仅校准手动左右，保留原始参数实验语义。"""
+                 enable_phase=True, enable_experiments=True, variant=None):
+        """按variant隔离存储；turn_direction仅校准手动左右，不改变实验语义。"""
         super().__init__()
+        if variant not in (None, 'single', 'dual'):
+            raise ValueError('variant must be single or dual')
+        self._parameter_variant = variant
+        self._legacy_params_path = Path(PARAMS_FILE)
+        self._params_path = (self._legacy_params_path.with_name(
+            f'{self._legacy_params_path.stem}_{variant}.json')
+            if variant else self._legacy_params_path)
+        self._parameter_storage_warning = None
+        if variant:
+            self._migrate_variant_parameters()
         if turn_direction not in (-1, 1):
             raise ValueError('turn_direction must be -1 or 1')
         self._turn_direction = turn_direction
@@ -398,10 +434,10 @@ class KeyboardController(ControllerBase):
             turn_mode=(self._turn_mode_input.currentData() if self._enable_kappa
                        else self._keyboard_params["turn_mode"]),
         )
-        self._save_parameters()
+        saved = self._save_parameters()
         self._last_sent_command = None
         self._update_control()
-        self.status_changed.emit("键盘控制参数已应用并保存")
+        self.status_changed.emit("键盘控制参数已应用并保存" if saved else "键盘参数已应用，但保存失败")
 
     def set_pec_pulse(self, pulse_width):
         """设定胸鳍 PWM 脉宽并立即生成一条包含该值的控制命令。"""
@@ -451,27 +487,52 @@ class KeyboardController(ControllerBase):
     def get_base_bias(self):
         return self._keyboard_params["base_bias"]
 
+    def _migrate_variant_parameters(self):
+        """Freeze the legacy seed into separate files; never overwrite either fish."""
+        targets = [self._legacy_params_path.with_name(
+            f'{self._legacy_params_path.stem}_{variant}.json') for variant in ('single', 'dual')]
+        if all(path.exists() for path in targets):
+            return
+        seed = dict(KEYBOARD_CONTROL_DEFAULTS, turn_mode='combined')
+        try:
+            if self._legacy_params_path.exists():
+                loaded = json.loads(self._legacy_params_path.read_text(encoding='utf-8-sig'))
+                if not isinstance(loaded, dict):
+                    raise ValueError('legacy parameters must be an object')
+                seed = loaded
+        except (OSError, ValueError, UnicodeError) as error:
+            self._parameter_storage_warning = f'旧键盘参数无法读取，独立文件使用默认值：{error}'
+        for path in targets:
+            if not path.exists():
+                try:
+                    write_keyboard_parameters(path, seed, create_only=True)
+                except (OSError, ValueError) as error:
+                    self._parameter_storage_warning = f'创建鱼型独立参数文件失败：{error}'
+
     def _load_saved_parameters(self):
-        """从keyboard_params.json加载上次保存的控制参数, 首次启动用默认值"""
+        """Load only this fish's file after migration; corruption never borrows another fish."""
         params = dict(KEYBOARD_CONTROL_DEFAULTS)
         params["turn_mode"] = "combined"
         try:
-            with open(PARAMS_FILE, "r", encoding="utf-8") as f:
+            with open(self._params_path, "r", encoding="utf-8-sig") as f:
                 saved = json.load(f)
+            if not isinstance(saved, dict):
+                raise ValueError('parameters must be an object')
             for k in params:
                 if k in saved:
                     params[k] = saved[k] if k == "turn_mode" else float(saved[k])
-        except (FileNotFoundError, json.JSONDecodeError, ValueError):
-            pass  # 文件不存在或损坏时使用默认参数
+        except (OSError, ValueError, TypeError, UnicodeError) as error:
+            self._parameter_storage_warning = f'键盘参数无法读取，使用默认值：{error}'
         return params
 
     def _save_parameters(self):
-        """当前控制参数保存到keyboard_params.json, 下次启动自动加载"""
+        """Save this fish atomically without touching the legacy or other variant file."""
         try:
-            with open(PARAMS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self._keyboard_params, f, ensure_ascii=False, indent=2)
-        except OSError as e:
+            write_keyboard_parameters(self._params_path, self._keyboard_params)
+            return True
+        except (OSError, ValueError) as e:
             self.status_changed.emit(f"控制参数保存失败: {e}")
+            return False
 
     def _start_experiment_from_widget(self):
         """仅在鱼型支持且控制已启动时开启定时实验。"""

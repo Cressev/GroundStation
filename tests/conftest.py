@@ -8,6 +8,7 @@ from PyQt5.QtCore import QSettings
 def isolated_keyboard_parameters(monkeypatch, tmp_path):
     """Never let UI construction migrate or edit real per-fish parameter files."""
     monkeypatch.setattr('controllers.base.PARAMS_FILE', str(tmp_path/'keyboard_params.json'))
+    monkeypatch.setattr('ui.main_window.LOG_DIR', tmp_path/'logs')
 
 
 @pytest.fixture(autouse=True)

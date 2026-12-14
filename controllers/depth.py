@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox,
                              QPushButton, QVBoxLayout, QWidget)
 
 from config import CONTROL_LIMITS, DEPTH_CONTROL_DEFAULTS
-from controllers.base import KeyboardController
+from controllers.base import KeyboardController, write_control_parameters
 from ui.numeric_inputs import NoWheelDoubleSpinBox, NoWheelSpinBox
 
 
@@ -137,15 +137,6 @@ class DepthController(KeyboardController):
             params[key] = int(round(params[key]))
         return params
 
-    def _save_depth_parameters(self):
-        """用 UTF-8 保存当前深度控制参数。"""
-        try:
-            self._params_path.write_text(
-                json.dumps(self._depth_params, ensure_ascii=False, indent=2),
-                encoding="utf-8")
-        except OSError as exc:
-            self.status_changed.emit(f"深度控制参数保存失败: {exc}")
-
     def _create_keyboard_widget(self):
         """在键盘控制界面顶部加入完整深度 PID 参数和状态区域。"""
         widget = super()._create_keyboard_widget()
@@ -212,6 +203,13 @@ class DepthController(KeyboardController):
             self._direction_input,
         ]
         self._load_parameters_into_widget()
+        if 'period_ms' in self._depth_params:
+            self._period_input = self._integer_spin(50, 1000, 10, ' ms')
+            self._period_input.setValue(self._depth_params['period_ms'])
+            form.addRow('控制周期', self._period_input)
+            self._pid_parameter_widgets.append(self._period_input)
+        self._depth_saved = self._track_parameters('单闭环 PID', {
+            form.labelForField(field).text(): field for field in self._pid_parameter_widgets})
 
         self._apply_pid_button = QPushButton("应用并保存参数")
         self._apply_pid_button.clicked.connect(self._apply_depth_parameters)
@@ -282,7 +280,7 @@ class DepthController(KeyboardController):
         if not minimum <= neutral <= maximum:
             self._set_pid_status("参数错误：需满足最小脉宽 ≤ 中位 ≤ 最大脉宽")
             return False
-        self._depth_params = {
+        params = {
             "coordinate_convention": DEPTH_CONTROL_DEFAULTS["coordinate_convention"],
             "target_depth": self._target_depth_input.value(),
             "kp": self._kp_input.value(),
@@ -295,14 +293,22 @@ class DepthController(KeyboardController):
             "sensor_timeout": self._sensor_timeout_input.value(),
             "direction": int(self._direction_input.currentData()),
         }
+        if hasattr(self, '_period_input'):
+            params['period_ms'] = self._period_input.value()
+        try:
+            write_control_parameters(self._params_path, params)
+        except (OSError, ValueError) as exc:
+            self._set_pid_status(f'深度控制参数保存失败: {exc}')
+            return False
+        self._depth_params = params
         self._pid.configure(
             self._depth_params["kp"], self._depth_params["ki"],
             self._depth_params["kd"], self._depth_params["integral_limit"])
         self._reset_pid_state()
         self._pec_angle = int(neutral)
         self._last_sent_command = None
-        self._save_depth_parameters()
-        self._set_pid_status("参数已应用并保存")
+        self._depth_saved()
+        self._set_pid_status("参数已保存", notify=False)
         if self._active:
             self._update_control()
         return True
@@ -391,13 +397,13 @@ class DepthController(KeyboardController):
         self._refresh_pid_labels(error)
         return changed
 
-    def _set_pid_status(self, text):
+    def _set_pid_status(self, text, notify=True):
         """更新状态文字，并只在状态发生变化时写入系统日志。"""
         changed = text != self._pid_status
         self._pid_status = text
         if hasattr(self, "_pid_status_label"):
             self._pid_status_label.setText(text)
-        if changed:
+        if notify and changed:
             self.status_changed.emit(text)
 
     def _refresh_pid_labels(self, error=None):

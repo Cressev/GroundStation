@@ -7,7 +7,7 @@ Controller Base Class and Keyboard Controller Implementation
 
 from abc import ABC, abstractmethod
 from PyQt5.QtCore import QObject, pyqtSignal, QTimer
-from PyQt5.QtWidgets import QWidget
+from PyQt5.QtWidgets import QWidget, QComboBox
 from typing import Dict, Any
 import json
 import math
@@ -28,7 +28,7 @@ PARAMS_FILE = os.path.join(
     "keyboard_params.json")
 
 
-def write_keyboard_parameters(path, parameters, create_only=False):
+def write_control_parameters(path, parameters, create_only=False):
     """Atomically save one independent file; migration never replaces existing data."""
     path = Path(path)
     temporary = None
@@ -57,11 +57,31 @@ class ControllerBase(QObject):
     # 信号定义
     control_command_generated = pyqtSignal(ControlCommand)
     status_changed = pyqtSignal(str)
+    parameters_saved = pyqtSignal(str, str)
     
     def __init__(self):
         super().__init__()
         self._active = False
         self._current_command = ControlCommand()
+
+    def _track_parameters(self, title, fields):
+        """以恢复后的显示值为基准，返回只在成功落盘后调用的通知函数。"""
+        def snapshot():
+            return {label: (field.currentText() if isinstance(field, QComboBox)
+                            else f'{field.value():g}{field.suffix()}')
+                    for label, field in fields.items()}
+
+        previous = snapshot()
+
+        def saved():
+            nonlocal previous
+            current = snapshot()
+            changes = [f'{label} {previous[label]} 改为 {value}'
+                       for label, value in current.items() if previous[label] != value]
+            previous = current
+            self.parameters_saved.emit(title, '；'.join(changes))
+
+        return saved
         
     @property
     def active(self) -> bool:
@@ -217,6 +237,7 @@ class KeyboardController(ControllerBase):
         input_layout.setColumnStretch(0, 0)
         input_layout.setColumnStretch(1, 1)
         self._param_inputs = {}
+        fields = {}
 
         def add_spin(row, key, label, minimum, maximum, step, suffix):
             label_widget = QLabel(label)
@@ -232,6 +253,7 @@ class KeyboardController(ControllerBase):
             spin.setMaximumWidth(140)
             spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             self._param_inputs[key] = spin
+            fields[label] = spin
             input_layout.addWidget(spin, row, 1)
 
         add_spin(0, "base_bias", "基础偏置", CONTROL_LIMITS["tail_offset"]["min"],
@@ -271,6 +293,7 @@ class KeyboardController(ControllerBase):
                 ("左转使用 1−κ，右转使用设定 κ。" if self._turn_direction < 0
                  else "左转使用设定 κ，右转使用 1−κ。") + "前进为 κ=0.5。")
             input_layout.addWidget(self._turn_mode_input, 9, 1)
+            fields['转弯模式'] = self._turn_mode_input
 
         # 胸鳍脉宽直接设定：与 Q/E 增量调节共用同一个状态。
         input_layout.addWidget(QLabel("胸鳍脉宽"), 10, 0)
@@ -293,6 +316,8 @@ class KeyboardController(ControllerBase):
 
         button_layout = QHBoxLayout()
         apply_button = QPushButton("应用参数")
+        self._apply_button = apply_button
+        self._keyboard_saved = self._track_parameters('键盘控制', fields)
         apply_button.clicked.connect(self._apply_parameters_from_widget)
         stop_button = QPushButton("停止/归中")
         stop_button.clicked.connect(self.stop_motion)
@@ -304,6 +329,7 @@ class KeyboardController(ControllerBase):
 
         if self._enable_experiments:
             experiment_group = QGroupBox("自动转弯实验")
+            self._experiment_group = experiment_group
             experiment_layout = QGridLayout(experiment_group)
             self._experiment_speed = NoWheelComboBox()
             self._experiment_speed.addItem("慢速", "slow")
@@ -331,9 +357,11 @@ class KeyboardController(ControllerBase):
             for spin in (self._experiment_straight, self._experiment_turn):
                 spin.setKeyboardTracking(False)
                 spin.valueChanged.connect(self._save_experiment_inputs)
-            for row, (label, control) in enumerate((("速度", self._experiment_speed),
-                    ("实验类型", self._experiment_kind), ("偏置方向", self._experiment_direction),
-                    ("直游时长", self._experiment_straight), ("转弯时长", self._experiment_turn))):
+            experiment_fields = {"速度": self._experiment_speed, "实验类型": self._experiment_kind,
+                                 "偏置方向": self._experiment_direction, "直游时长": self._experiment_straight,
+                                 "转弯时长": self._experiment_turn}
+            self._experiment_saved = self._track_parameters('自动转弯实验', experiment_fields)
+            for row, (label, control) in enumerate(experiment_fields.items()):
                 experiment_layout.addWidget(QLabel(label), row, 0)
                 experiment_layout.addWidget(control, row, 1)
             start_experiment = QPushButton("开始自动实验")
@@ -445,7 +473,8 @@ class KeyboardController(ControllerBase):
         saved = self._save_parameters()
         self._last_sent_command = None
         self._update_control()
-        self.status_changed.emit("键盘控制参数已应用并保存" if saved else "键盘参数已应用，但保存失败")
+        if saved:
+            self._keyboard_saved()
 
     def set_pec_pulse(self, pulse_width):
         """设定胸鳍 PWM 脉宽并立即生成一条包含该值的控制命令。"""
@@ -513,7 +542,7 @@ class KeyboardController(ControllerBase):
         for path in targets:
             if not path.exists():
                 try:
-                    write_keyboard_parameters(path, seed, create_only=True)
+                    write_control_parameters(path, seed, create_only=True)
                 except (OSError, ValueError) as error:
                     self._parameter_storage_warning = f'创建鱼型独立参数文件失败：{error}'
 
@@ -536,10 +565,10 @@ class KeyboardController(ControllerBase):
     def _save_parameters(self):
         """Save this fish atomically without touching the legacy or other variant file."""
         try:
-            write_keyboard_parameters(self._params_path, self._keyboard_params)
+            write_control_parameters(self._params_path, self._keyboard_params)
             return True
         except (OSError, ValueError) as e:
-            self.status_changed.emit(f"控制参数保存失败: {e}")
+            self.status_changed.emit(f"键盘参数已应用，但保存失败: {e}")
             return False
 
     def _restore_experiment_inputs(self):
@@ -577,7 +606,8 @@ class KeyboardController(ControllerBase):
     def _save_experiment_inputs(self):
         """实验设置独立写入，不触发应用键盘参数、重新计时或发送命令。"""
         try:
-            write_keyboard_parameters(self._experiment_path, self._experiment_inputs())
+            write_control_parameters(self._experiment_path, self._experiment_inputs())
+            self._experiment_saved()
         except (OSError, ValueError) as error:
             self.status_changed.emit(f'自动转弯实验参数保存失败：{error}')
 

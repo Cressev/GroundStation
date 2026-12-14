@@ -5,7 +5,6 @@ import time
 import uuid
 
 from PyQt5.QtCore import pyqtSignal
-from PyQt5.QtWidgets import QFormLayout
 
 from controllers.depth_axis import DepthAxisController
 from controllers.parallel_depth import ParallelDepthController
@@ -104,15 +103,6 @@ class RemoteDepthController(_RemoteDepthProxy, DepthAxisController):
             period = 100
         self._depth_params['period_ms'] = max(50, min(1000, int(period))) if 50 <= period <= 1000 else 100
 
-    def _create_keyboard_widget(self):
-        """Append the board control period to the familiar single-loop form."""
-        widget = super()._create_keyboard_widget()
-        self._period_input = self._integer_spin(50, 1000, 10, ' ms')
-        self._period_input.setValue(self._depth_params['period_ms'])
-        widget.findChildren(QFormLayout)[0].addRow('控制周期', self._period_input)
-        self._pid_parameter_widgets.append(self._period_input)
-        return widget
-
     def remote_parameters(self):
         """Convert existing flat single-loop settings into the board protocol schema."""
         p = self._depth_params
@@ -124,8 +114,6 @@ class RemoteDepthController(_RemoteDepthProxy, DepthAxisController):
         """Persist edits and send board configuration, without executing local control math."""
         if not super()._apply_depth_parameters():
             return False
-        self._depth_params['period_ms'] = self._period_input.value()
-        self._save_depth_parameters()
         return self._request_remote('configure') if self._active else True
 
 

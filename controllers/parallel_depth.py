@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (QComboBox, QFormLayout, QGridLayout, QGroupBox,
                              QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 
 from communication.base import ControlCommand
+from controllers.base import write_control_parameters
 from controllers.depth import PID, clamp
 from controllers.depth_axis import DepthAxisController
 from ui.numeric_inputs import NoWheelComboBox
@@ -93,6 +94,7 @@ class ParallelDepthController(DepthAxisController):
         columns = QHBoxLayout()
         columns.setSpacing(6)
         self._loop_inputs, self._loop_labels, self._loop_groups = {}, {}, {}
+        tracked = {}
         self._pid_parameter_widgets = []
         for name, title, unit in (('depth', '深度 PID', ' cm'), ('pitch', '俯仰 PID', ' °')):
             group = QGroupBox(title)
@@ -123,6 +125,8 @@ class ParallelDepthController(DepthAxisController):
             fields['direction'] = direction
             form.addRow('输出方向', direction)
             self._loop_inputs[name] = fields
+            tracked.update({f'{title} {form.labelForField(field).text()}': field
+                            for field in fields.values()})
             self._pid_parameter_widgets.extend(fields.values())
             group_layout.addLayout(form)
             status = QLabel('反馈: --\nP/I/D: --\n修正: 0 μs')
@@ -144,6 +148,7 @@ class ParallelDepthController(DepthAxisController):
                                       ' ms' if key == 'period_ms' else ' μs')
             spin.setValue(self._parallel_params[key])
             self._common_inputs[key] = spin
+            tracked[title] = spin
             self._pid_parameter_widgets.append(spin)
             row, col = divmod(index, 2)
             grid.addWidget(QLabel(title), row, col * 2)
@@ -151,6 +156,7 @@ class ParallelDepthController(DepthAxisController):
             grid.setColumnStretch(col * 2 + 1, 1)
         layout.addWidget(common)
         self._apply_pid_button = QPushButton('应用并保存两组参数')
+        self._depth_saved = self._track_parameters('并联双闭环', tracked)
         self._apply_pid_button.clicked.connect(self._apply_depth_parameters)
         layout.addWidget(self._apply_pid_button)
         self._pid_status_label = QLabel('未启动；默认两组增益均为0，请确认参数与执行器方向')
@@ -170,16 +176,15 @@ class ParallelDepthController(DepthAxisController):
             self._set_pid_status('参数错误：最小脉宽 ≤ 中位 ≤ 最大脉宽')
             return False
         try:
-            temporary = self._params_path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(params, ensure_ascii=False, indent=2), encoding='utf-8')
-            temporary.replace(self._params_path)
-        except OSError as exc:
+            write_control_parameters(self._params_path, params)
+        except (OSError, ValueError) as exc:
             self._set_pid_status(f'参数保存失败: {exc}')
             return False
         self._parallel_params = self._depth_params = params
         self._configure_loops()
         self._reset_parallel()
-        self._set_pid_status('两组参数已应用；等待两路新样本')
+        self._depth_saved()
+        self._set_pid_status('两组参数已保存；等待两路新样本', notify=False)
         return True
 
     def _reset_parallel(self):

@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import (
 
 from communication.base import ControlCommand
 from config import CONTROL_LIMITS, XBOX_CONTROL_DEFAULTS
-from controllers.base import ControllerBase
+from controllers.base import ControllerBase, write_control_parameters
 from ui.numeric_inputs import NoWheelDoubleSpinBox, NoWheelSpinBox
 
 
@@ -568,10 +568,11 @@ class XboxController(ControllerBase):
     def _save_parameters(self):
         """以 UTF-8 保存当前 Xbox 参数。"""
         try:
-            with open(PARAMS_FILE, "w", encoding="utf-8") as file:
-                json.dump(self._parameters, file, ensure_ascii=False, indent=2)
-        except OSError as error:
-            self.status_changed.emit(f"Xbox 参数保存失败: {error}")
+            write_control_parameters(PARAMS_FILE, self._parameters)
+            return True
+        except (OSError, ValueError) as error:
+            self.status_changed.emit(f"Xbox 参数已应用，但保存失败: {error}")
+            return False
 
     @staticmethod
     def _sanitize_parameters(parameters):
@@ -658,6 +659,7 @@ class XboxController(ControllerBase):
         parameter_layout.setHorizontalSpacing(8)
         parameter_layout.setVerticalSpacing(6)
         self._parameter_inputs = {}
+        fields = {}
 
         def add_double(row, key, label, minimum, maximum, step, suffix, decimals=3):
             """向参数网格添加一个浮点输入框。"""
@@ -672,6 +674,7 @@ class XboxController(ControllerBase):
             spin.setMaximumWidth(155)
             spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             self._parameter_inputs[key] = spin
+            fields[label] = spin
             parameter_layout.addWidget(spin, row, 1)
 
         def add_integer(row, key, label, minimum, maximum, step, suffix):
@@ -686,6 +689,7 @@ class XboxController(ControllerBase):
             spin.setMaximumWidth(155)
             spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             self._parameter_inputs[key] = spin
+            fields[label] = spin
             parameter_layout.addWidget(spin, row, 1)
 
         add_double(0, "normal_frequency", "LT 松开频率", 0.1, 4.0, 0.1, " Hz", 2)
@@ -707,6 +711,8 @@ class XboxController(ControllerBase):
 
         button_row = QHBoxLayout()
         apply_button = QPushButton("应用并保存")
+        self._apply_button = apply_button
+        self._xbox_saved = self._track_parameters('Xbox 控制', fields)
         apply_button.clicked.connect(self._apply_parameters_from_widget)
         center_button = QPushButton("胸鳍回中")
         self._center_button = center_button
@@ -764,8 +770,9 @@ class XboxController(ControllerBase):
             self.set_pectoral_override(self._pectoral_override)
         self._pec_angle = self._model._last_output.pec_pwm
         self._last_sent_command = None
-        self._save_parameters()
-        self.status_changed.emit("Xbox 控制参数已应用并保存")
+        if not self._save_parameters():
+            return False
+        self._xbox_saved()
         return True
 
     def _center_pectoral(self):

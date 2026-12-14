@@ -9,6 +9,9 @@ import sys
 import os
 import time
 import math
+import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -44,6 +47,16 @@ from communication.base import FishState, ControlCommand
 from config import (UI_CONFIG, KEYBOARD_MAPPING, FISH_IP, SOCKET_PORT,
                     DUAL_FISH_CONFIG)
 
+LOG_DIR = Path(__file__).resolve().parents[1] / 'saved_data' / 'logs'
+
+
+class _SystemLog(RotatingFileHandler):
+    """让窗口可以提示磁盘错误，而不是只往控制台输出 traceback。"""
+
+    def handleError(self, record):
+        raise
+
+
 class MainWindow(QMainWindow):
     """主窗口类"""
     
@@ -58,6 +71,8 @@ class MainWindow(QMainWindow):
 
         # 机器鱼变体: "dual"=双尾双目鱼(pico) / "single"=单尾单目鱼(orangepi)
         self.variant = variant
+        self._system_log = None
+        self._log_failed = False
         # 两种鱼共用档案界面，持久化文件分开，保留原双目档案。
         self.connection_store = ConnectionStore(variant=self.variant)
 
@@ -295,6 +310,11 @@ class MainWindow(QMainWindow):
         
         # 文件菜单
         file_menu = menubar.addMenu('文件(&F)')
+        self.save_parameters_action = QAction('应用并保存当前控制参数', self)
+        self.save_parameters_action.setShortcut(QKeySequence.Save)
+        self.save_parameters_action.setAutoRepeat(False)
+        self.save_parameters_action.triggered.connect(self._save_current_parameters)
+        file_menu.addAction(self.save_parameters_action)
         
         exit_action = QAction('退出(&X)', self)
         exit_action.setShortcut(QKeySequence.Quit)
@@ -610,6 +630,7 @@ class MainWindow(QMainWindow):
             if self.variant != 'dual':
                 controller.control_command_generated.connect(self._on_control_command)
             controller.status_changed.connect(self._on_controller_status_changed)
+            controller.parameters_saved.connect(self._on_parameters_saved)
             if hasattr(controller, 'remote_fault'):
                 controller.remote_sender = self._send_board_depth_request
                 controller.remote_fault.connect(self._on_board_depth_fault)
@@ -1624,6 +1645,46 @@ class MainWindow(QMainWindow):
     def _on_controller_status_changed(self, message: str):
         """控制器状态改变事件"""
         self._log_message(message)
+        if '保存失败' in message or '参数错误' in message:
+            self.status_bar.showMessage(message, 3000)
+
+    def _on_parameters_saved(self, title, changes):
+        """成功提示独立于变更明细，重复保存不刷系统信息。"""
+        self.status_bar.showMessage(f'{title}参数已保存' + ('' if changes else '（无变化）'), 3000)
+        if changes:
+            self._log_message(f'{title}：{changes}')
+
+    def _save_current_parameters(self):
+        """只触发当前已启用的参数区，不启动控制、实验或胸鳍设定。"""
+        focus = self.focusWidget()
+        heading = self.current_controller
+        experiment = getattr(heading, '_experiment_group', None)
+        if experiment and focus and experiment.isAncestorOf(focus) and experiment.isEnabled():
+            if isinstance(focus, QAbstractSpinBox):
+                # interpretText 可能触发实验自动保存，避免再保存一次。
+                old = focus.value()
+                focus.interpretText()
+                if focus.value() != old:
+                    return
+            heading._save_experiment_inputs()
+            return
+
+        candidates = [(self.controller_widget_container, getattr(heading, '_apply_button', None))]
+        if self.axis_coordinator:
+            candidates.append((self.depth_widget_container, self.axis_coordinator.depth._apply_pid_button))
+        enabled = [(area, button) for area, button in candidates if button and button.isEnabled()]
+        if not enabled:
+            self.status_bar.showMessage('当前没有可保存的控制参数', 3000)
+            return
+        if len(enabled) > 1:
+            enabled = [(area, button) for area, button in enabled if focus and area.isAncestorOf(focus)]
+            if not enabled:
+                self.status_bar.showMessage('请先选择航向或深度参数输入框，再按 Ctrl+S', 3000)
+                return
+        area, button = enabled[0]
+        if isinstance(focus, QAbstractSpinBox) and area.isAncestorOf(focus):
+            focus.interpretText()
+        button.click()
 
     def _on_xbox_emergency_stop(self, message: str):
         """接收 Xbox 紧急停止/断连事件，并锁定为未启用状态。"""
@@ -1678,10 +1739,22 @@ class MainWindow(QMainWindow):
     def _log_message(self, message: str):
         """记录消息"""
         import datetime
-        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
-        formatted_message = f"[{timestamp}] {message}"
+        now = datetime.datetime.now()
+        formatted_message = f"[{now:%H:%M:%S}] {message}"
         self.info_text.append(formatted_message)
         print(formatted_message)  # 同时输出到控制台
+        try:
+            if self._system_log is None:
+                LOG_DIR.mkdir(parents=True, exist_ok=True)
+                self._system_log = _SystemLog(LOG_DIR / f'groundstation_{self.variant}.log',
+                                              maxBytes=2 * 1024 * 1024, backupCount=5, encoding='utf-8')
+            self._system_log.emit(logging.LogRecord('groundstation', logging.INFO, __file__, 0,
+                                  f'{now:%Y-%m-%d} {formatted_message}', (), None))
+            self._log_failed = False
+        except (OSError, UnicodeError) as exc:
+            if not self._log_failed:
+                self.info_text.append(f'系统日志写入失败：{exc}')
+                self._log_failed = True
     
     def _show_about(self):
         """显示关于对话框"""
@@ -1696,6 +1769,8 @@ class MainWindow(QMainWindow):
         方向键保留大小写: 小写w/a/d=慢速, 大写W/A/D(Shift或大写锁)=快速;
         其余键统一转大写; 无文本键(Space/方向键)用键值映射
         """
+        if event.key() == Qt.Key_S and event.modifiers() & Qt.ControlModifier:
+            return ''
         raw = event.text()
         if not raw:
             key_map = {
@@ -1770,6 +1845,8 @@ class MainWindow(QMainWindow):
             self.controllers['xbox']._poll_timer.stop()
             self.controllers['xbox']._stop_vibration()
         
-        # VideoMonitorWidget没有_stop_camera方法，不需要调用
+        if self._system_log is not None:
+            self._system_log.close()
+            self._system_log = None
             
         event.accept()

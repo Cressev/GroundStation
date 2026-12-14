@@ -1,5 +1,21 @@
 ﻿# 机器鱼地面站 GroundStation（PyQt5）
 
+## 2026-12-14 双目姿态反馈与时间序列
+
+1. 先停止运动和录制，保存实验数据并断开地面站。Pico 双目鱼2已更新源文件，须下次安全重启板端服务或正常开机自启才加载；无需重刷STM32。不要在控制期间重复启动一键脚本。
+2. 重开地面站，选择“双尾双目鱼”，连接正确的9999。底栏显示近2秒主连接接收的不同样本频率，正常约 IMU 20 Hz、深度 10 Hz（有数据时）。这是回传率，非IMU内部100Hz。等待时为 --，低于15/7Hz红色，已收到过但超过0.5/1秒没有新样本则显示超时。
+3. 两种鱼的“数据可视化 → 时间序列”默认最近60秒，可改1–3600秒，切全局仍保留完整历史；系统状态页不变。双目采用本机单调接收时间，姿态和深度独立成行，中断后曲线留断点。CSV、Excel按画布范围导出，未更新的通道留空，不用位置默认值冒充Z深度。侧栏深度CSV和标定也忽略重复ID及过期包。
+
+| 文件 | 用途 |
+|---|---|
+| `communication/socket_client.py`、`ui/sensor_samples.py` | 区分独立IMU、深度与state副本。连接独立队列最多512个待处理样本；GUI长期卡住会淘汰最早未处理项。无ID旧协议仅按实际包记录。 |
+| `ui/main_window.py`、`ui/visualization.py`、`ui/depth_panel.py` | 批量接收、底栏频率、滑窗、导出和侧栏去重 |
+| `board_support/pico_control/gs_bridge_node.py`、`feedback_sender.py`、`network_status.py` | 控制桥、独立发送器与无线采样器源码镜像，不是完整ROS包 |
+| `ref/feedback_probe.launch.py`、`ref/verify_pico_feedback.py` | 板上只读订阅真实IMU，两个慢TCP端与正常端并行验收，见[控制桥说明](board_support/pico_control/README.md) |
+| `tests/test_feedback_isolation.py`、`tests/test_sensor_samples.py` | 慢端、回执、心跳、接收率、绘图、CSV/XLSX及原生布局测试 |
+| `tests/test_network_status.py`、`tests/test_parallel_depth.py`、`tests/test_visualization_time_modes.py` | 按连接入队、姿态元数据及60秒默认值回归 |
+| [实施步骤](docs/plans/2026-12-14-双目鱼反馈隔离.md) | 复现与验收范围 |
+
 ## 2026-12-12 单双关节键盘参数独立保存
 
 单关节使用`keyboard_params_single.json`，双关节使用`keyboard_params_dual.json`。两边点击“应用参数”只保存各自文件，重开后分别恢复，互不覆盖；Xbox/PID仍用原独立存储，不改控制算法、启停和胸鳍即时脉宽规则。
@@ -515,7 +531,8 @@ Ucolor 首次选择需约 35 秒完成 600 MB 权重加载和 cuDNN 预热，期
               "telemetry":{"cpu_percent":..,"soc_temp_c":..,"mem_used_mb":..,
               "mem_total_mb":..,"cpu_freq_mhz":..},
               "imu":{"roll":rad,"pitch":rad,"yaw":rad}}（2Hz 回推，遥测供底栏、
-              IMU 供姿态图/时间序列；四元数由 gs_bridge 转欧拉角）
+              IMU 为后备快照；四元数由 gs_bridge 转欧拉角）
+              {"type":"imu","sample_id":..,"age_s":..,"roll":..,"pitch":..,"yaw":..}（20Hz主姿态反馈）
               {"type":"depth","raw_1":..,"filtered_1":..,"fused":..}（10Hz，订阅
               /fish/sensors/depth 转发，供深度面板显示/记录）
 ```

@@ -124,11 +124,13 @@ def test_dual_adapter_adds_network_to_state_only():
     client.getsockname.return_value = ('10.0.0.2', 9999)
     monitor = Mock()
     monitor.snapshot.return_value = dict(kind='wifi', rssi_dbm=-44, age_s=0)
-    bridge = SimpleNamespace(_tcp_clients=[(client, None)], _tcp_clients_lock=threading.Lock(),
-        _tcp_send_lock=threading.Lock(), _network_monitor=monitor)
+    sender = Mock()
+    bridge = SimpleNamespace(_tcp_clients=[(client, sender)], _tcp_clients_lock=threading.Lock(),
+        _network_monitor=monitor)
     state = dict(type='state', last_command=None)
     env['_send_feedback'](bridge, state)
-    assert json.loads(client.sendall.call_args.args[0])['network']['rssi_dbm'] == -44
+    assert sender.offer.call_args.args[1]['network']['rssi_dbm'] == -44
+    client.sendall.assert_not_called()
     assert 'network' not in state
     monitor.snapshot.assert_called_once_with('10.0.0.2')
     env['_send_feedback'](bridge, dict(type='imu', pitch=1))

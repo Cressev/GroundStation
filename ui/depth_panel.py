@@ -133,6 +133,10 @@ class DepthPanel(QWidget):
         self.zero_offset = self._load_zero()
         self._calibrating = False
         self._calib_samples = []
+        self._depth_id = None
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self._expire_depth)
         self._init_ui()
         self._init_connections()
         self._apply_ui_state()
@@ -438,12 +442,28 @@ class DepthPanel(QWidget):
         return (f"{title}: 1路 {first_text}\n"
                 f"2路 {self._reading_text(values[second])}")
 
+    def _expire_depth(self):
+        """缓存不再刷新时清空读数，不向标定和记录注入虚假样本。"""
+        self.depth_big_label.setText('--.-- cm')
+        self.raw_label.setText('原始: --')
+        self.filtered_label.setText('滤波: --')
+        self.fused_label.setText('融合: --')
+
     def _on_line(self, info):
         """处理一行 JSON（深度/状态），含标定采样与零点扣减显示。"""
         if not isinstance(info, dict):
             return
         msg_type = info.get("type")
         if msg_type == "depth":
+            identity = info.get('sample_id')
+            if identity is not None:
+                age = self._finite_depth(info.get('age_s', 0.))
+                if identity == self._depth_id or age is None or not 0 <= age < 1.:
+                    return
+                self._depth_id = identity
+            else:
+                age = 0.
+            self._expiry.start(max(1, int(1000 * (1.-age))))
             values = {key: self._finite_depth(info.get(key)) for key in
                       ("raw_1", "filtered_1", "raw_2", "filtered_2", "fused")}
             fused = values["fused"]
@@ -479,6 +499,9 @@ class DepthPanel(QWidget):
         if connected and not self._parent_connection_available:
             self.client.stop()
             return
+        if not connected:
+            self._expiry.stop()
+            self._expire_depth()
         self._connection_state = (
             "connected" if connected else
             "locked" if not self._parent_connection_available else

@@ -23,6 +23,7 @@ from PyQt5.QtGui import QFont, QKeySequence, QIcon
 from controllers.remote_depth import RemoteParallelDepthController as ParallelDepthController
 
 from ui.visualization import DataVisualizationWidget
+from ui.sensor_samples import SensorSamples
 from ui.keyboard_status import KeyboardStatusWidget
 from ui.video_display import VideoMonitorWidget
 from ui.stereo_camera_widget import StereoFishCameraWidget
@@ -62,6 +63,7 @@ class MainWindow(QMainWindow):
 
         # 初始化组件
         self.communication = None
+        self.sensor_samples = SensorSamples()
         self._fish_connection_state = "disconnected"
         self._control_armed = False
         self._single_remote_armed_seen = False
@@ -123,6 +125,9 @@ class MainWindow(QMainWindow):
         self.connection_time_label = QLabel("未连接")
         self.connection_time_label.setStyleSheet("color: gray; font-weight: bold;")
         self.status_bar.addPermanentWidget(self.connection_time_label)
+        self.sensor_rate_label = QLabel()
+        self.sensor_rate_label.setToolTip('近2秒接收的不同姿态/深度样本，不是传感器内部采样率')
+        self.status_bar.addPermanentWidget(self.sensor_rate_label)
 
         # 控制板遥测标签（CPU/温度/内存，2Hz state 回推 + 1Hz 刷新显示）
         self.telemetry_label = QLabel("控制板: --")
@@ -1003,6 +1008,7 @@ class MainWindow(QMainWindow):
         self._refresh_network_label()
         connected = state == "connected"
         if not connected:
+            self.sensor_rate_label.clear()
             self._depth_handover_session = None
         idle = state == "disconnected"
         busy = state in ("connecting", "disconnecting")
@@ -1240,7 +1246,9 @@ class MainWindow(QMainWindow):
             self.communication = communication
 
             # 设置数据回调，实时更新UI
-            communication.set_data_callback(self._on_sensor_data_received)
+            self.sensor_samples = SensorSamples()
+            communication.set_data_callback(self.sensor_samples.receive if self.variant == 'dual'
+                                            else self._on_sensor_data_received)
             communication.set_connection_callback(
                 lambda connected, source=communication:
                 self._on_connection_changed(source, connected))
@@ -1376,7 +1384,12 @@ class MainWindow(QMainWindow):
                             if hasattr(self, "depth_panel") else 0.0
                         fish_state.depth["calibrated"] = \
                             fish_state.depth["fused"] - zero
-                    self.visualization_widget.update_data(fish_state)
+                    if self.variant == 'dual':
+                        for received, kind, sample in self.sensor_samples.drain():
+                            self.visualization_widget.add_sensor_sample(
+                                received, kind, sample, self.depth_panel.zero_offset)
+                    else:
+                        self.visualization_widget.update_data(fish_state)
             except Exception as e:
                 # 降低错误日志频率避免刷屏
                 import time
@@ -1440,6 +1453,19 @@ class MainWindow(QMainWindow):
     def _refresh_telemetry_label(self):
         """刷新底栏控制板遥测显示（1Hz，GUI 线程内执行）。"""
         self._refresh_network_label()
+        if self.variant == 'dual' and self._fish_connection_state == 'connected':
+            imu, depth = self.sensor_samples.rates()
+            def rate_text(value, limit):
+                """等待、超时和实测值分开显示。"""
+                if value is None:
+                    return '--'
+                if value == 0:
+                    return '<span style="color:#bc2424">超时</span>'
+                color = '#bc2424' if value < limit else '#237347'
+                return f'<span style="color:{color}">{value:.1f} Hz</span>'
+            self.sensor_rate_label.setText(f'IMU {rate_text(imu, 15)} | 深度 {rate_text(depth, 7)}')
+        else:
+            self.sensor_rate_label.clear()
         t = self._last_telemetry
         if not t:
             self.telemetry_label.setText("控制板: --")
@@ -1452,7 +1478,7 @@ class MainWindow(QMainWindow):
         mem_txt = f"{used}/{total}MB" if used is not None and total else "--"
         freq_txt = f"{freq}MHz" if freq else "--"
         self.telemetry_label.setText(
-            f"控制板  CPU {cpu_txt} | {temp_txt} | 内存 {mem_txt} | 大核 {freq_txt}")
+            f"CPU {cpu_txt} | {temp_txt} | 内存 {mem_txt} | {freq_txt}")
 
     def _refresh_network_label(self):
         """显示实际控制接口；过期、旧服务和驱动无效值不冒充实时信号。"""

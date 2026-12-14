@@ -272,7 +272,7 @@ class SocketCommunication(FishCommunicationInterface):
         return dict(id=identity, age_s=age, received_at=time.monotonic(),
                     source_timestamp=data.get('sample_timestamp'))
 
-    def _merge_imu(self, imu):
+    def _merge_imu(self, imu, source='imu'):
         """Copy new IMU state while rejecting malformed radians and never fabricating pitch=0."""
         if not isinstance(imu, dict):
             return
@@ -284,6 +284,7 @@ class SocketCommunication(FishCommunicationInterface):
             return
         state = deepcopy(self._last_state or FishState())
         state.orientation = angles
+        state.received_sensor = source
         state.imu_sample = self._sensor_identity(imu, state.imu_sample)
         state.timestamp = time.time()
         self._last_state = state
@@ -314,7 +315,7 @@ class SocketCommunication(FishCommunicationInterface):
                     self._state_callback(data)
                 imu = data.get("imu")
                 if imu:
-                    self._merge_imu(imu)
+                    self._merge_imu(imu, 'state_imu')
                 return
 
             state = FishState()
@@ -331,6 +332,7 @@ class SocketCommunication(FishCommunicationInterface):
                 st.timestamp = data.get("timestamp", time.time())
                 st.depth_timestamp = st.timestamp
                 st.depth_sample = self._sensor_identity(data, st.depth_sample)
+                st.received_sensor = 'depth'
                 self._last_state = st
                 if self._data_callback:
                     self._data_callback(st)
@@ -362,6 +364,7 @@ class SocketCommunication(FishCommunicationInterface):
                 state.position['z'] = -depth_fusion  # 深度为负值
             
             state.timestamp = data.get('timestamp', time.time())
+            state.received_sensor = 'state_imu'
             
             # 更新状态
             self._last_state = state

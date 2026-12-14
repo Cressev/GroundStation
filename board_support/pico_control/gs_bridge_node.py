@@ -8,7 +8,7 @@
      "tail_offset": rad, "pec_angle": us, "timestamp": ...}
     {"type": "stop"}
     {"type": "ping"}   心跳：地面站每 ≤0.5s 发一次；超过 heartbeat_timeout
-                       (默认2s) 没收到任何数据 = 断链
+                       (默认2s) 控制连接没有有效心跳或控制消息 = 断链
   板上 -> 地面站:
     {"type": "state", ...}  周期性状态回推（当前为回执计数/最后命令）
 
@@ -34,6 +34,7 @@ import threading
 import time
 import uuid
 from gs_bridge.depth_control import BoardDepthControl
+from gs_bridge.feedback_sender import ClientSender
 from gs_bridge.network_status import NetworkLinkMonitor
 
 import rclpy
@@ -103,7 +104,8 @@ class GroundStationBridgeNode(Node):
         self.server_port = int(self.get_parameter("server_port").value)
         self._tcp_clients = []
         self._tcp_clients_lock = threading.Lock()
-        self._tcp_send_lock = threading.Lock()
+        self._closing = threading.Event()
+        self._control_peer = None
         self._sensor_epoch = uuid.uuid4().hex
         self._control_session = uuid.uuid4().hex
         self._control_epoch = 0
@@ -121,7 +123,7 @@ class GroundStationBridgeNode(Node):
         self.declare_parameter("heartbeat_timeout", 2.0)
         self._heartbeat_timeout = float(
             self.get_parameter("heartbeat_timeout").value)
-        self._last_rx_mono = time.monotonic()
+        self._last_rx_mono = float('-inf')
         self._link_ok = False
         self.create_timer(1.0, self._watchdog_tick)
 
@@ -159,26 +161,32 @@ class GroundStationBridgeNode(Node):
         server.listen(4)
         server.settimeout(1.0)
         self.get_logger().info(f"TCP 服务监听 {self.server_port}")
-        while True:
+        while not self._closing.is_set():
             try:
                 conn, addr = server.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
-            self.get_logger().info(f"地面站已连接: {addr}")
+            conn.settimeout(1.0)
+            sender = ClientSender(conn)
             thread = threading.Thread(
-                target=self._serve_client, args=(conn,), daemon=True)
+                target=self._serve_client, args=(conn, sender), daemon=True)
             with self._tcp_clients_lock:
-                self._tcp_clients.append((conn, addr))
+                if self._closing.is_set() or len(self._tcp_clients) >= 16:
+                    conn.close()
+                    continue
+                self._tcp_clients.append((conn, sender))
+            self.get_logger().info(f"地面站已连接: {addr}")
+            sender.start()
             thread.start()
+        server.close()
 
-    def _serve_client(self, conn):
+    def _serve_client(self, conn, sender=None):
         """按行收命令；处理异常锁存停控，始终移除并关闭连接，不重放余下缓存。"""
         try:
-            conn.settimeout(1.0)
             buf = b""
-            while True:
+            while sender is None or not sender.closed:
                 try:
                     data = conn.recv(4096)
                     if not data:
@@ -187,9 +195,10 @@ class GroundStationBridgeNode(Node):
                     continue
                 except OSError:
                     break
-                self._last_rx_mono = time.monotonic()  # 任意收到字节都算上游存活（含心跳 ping）
                 buf += data
                 while b"\n" in buf:
+                    if sender is not None and sender.closed:
+                        return
                     line, buf = buf.split(b"\n", 1)
                     line = line.decode("utf-8", "ignore").strip()
                     if line:
@@ -202,6 +211,8 @@ class GroundStationBridgeNode(Node):
             except Exception as stop_exc:
                 self.get_logger().error(f'异常停控发布失败: {stop_exc}')
         finally:
+            if sender is not None:
+                sender.close()
             try:
                 conn.close()
             except OSError:
@@ -209,10 +220,15 @@ class GroundStationBridgeNode(Node):
             with self._tcp_clients_lock:
                 self._tcp_clients = [(c, a) for c, a in self._tcp_clients if c is not conn]
                 no_clients = not self._tcp_clients
-            if no_clients:
-                with self._depth_lock:
+            with self._depth_lock:
+                lost_owner = getattr(self, '_control_peer', None) is conn
+                if lost_owner or (no_clients and getattr(self, '_control_peer', None) is None):
+                    self._control_peer = None
+                    self._last_rx_mono = float('-inf')
                     self._depth_control.stop()
                     self._heading_input = dict(tail_frequency=0., tail_amplitude=0., tail_offset=0., pec_angle=1500.)
+                    if lost_owner and not self._closing.is_set():
+                        self._publish_failsafe_stop()
 
     def _handle_json(self, line, conn):
         """解析并执行一条地面站 JSON 命令。"""
@@ -221,7 +237,15 @@ class GroundStationBridgeNode(Node):
         except ValueError:
             self.get_logger().warn(f"非法 JSON: {line[:80]}")
             return
+        if not isinstance(message, dict):
+            return
         msg_type = message.get("type", "")
+        if conn is not None and msg_type in ('ping', 'control', 'control_arm'):
+            with self._depth_lock:
+                if msg_type in ('control', 'control_arm'):
+                    self._control_peer = conn
+                if self._control_peer is conn or (self._control_peer is None and msg_type == 'ping'):
+                    self._last_rx_mono = time.monotonic()
         if msg_type == "control":
             self._publish_control(message)
         elif msg_type == 'emergency_stop':
@@ -239,7 +263,7 @@ class GroundStationBridgeNode(Node):
         elif msg_type == "get_state":
             self._send_state(conn)
         elif msg_type == "ping":
-            pass  # 心跳：存活判定在 recv 处已刷新，无需应答
+            pass  # 仅完整心跳更新存活时间，无需应答
         else:
             self.get_logger().warn(f"未知命令类型: {msg_type}")
 
@@ -266,6 +290,9 @@ class GroundStationBridgeNode(Node):
                     self._depth_timer.reset()
                     if action == 'start':
                         self._depth_control.start()
+                        if conn is not None:
+                            self._control_peer = conn
+                            self._last_rx_mono = time.monotonic()
                 elif action == 'stop':
                     self._depth_control.stop()
                 else:
@@ -453,20 +480,19 @@ class GroundStationBridgeNode(Node):
         return payload
 
     def _send_feedback(self, payload, conn=None):
-        """Serialize complete JSON lines across timer and client-thread writers."""
-        data = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+        """只入队；慢客户端的网络写不得占用ROS回调或其他连接的锁。"""
         with self._tcp_clients_lock:
-            clients = [conn] if conn is not None else [client for client, _ in self._tcp_clients]
-        with self._tcp_send_lock:
-            for client in clients:
+            clients = list(self._tcp_clients)
+        for client, sender in clients:
+            if conn is not None and client is not conn:
+                continue
+            outgoing = payload
+            if payload.get('type') == 'state':
                 try:
-                    outgoing = data
-                    if payload.get('type') == 'state' and hasattr(self, '_network_monitor'):
-                        enriched = dict(payload, network=self._network_monitor.snapshot(client.getsockname()[0]))
-                        outgoing = (json.dumps(enriched, ensure_ascii=False, allow_nan=False)+'\n').encode('utf-8')
-                    client.sendall(outgoing)
+                    outgoing = dict(payload, network=self._network_monitor.snapshot(client.getsockname()[0]))
                 except OSError:
-                    pass
+                    continue
+            sender.offer(None if conn is not None else payload['type'], outgoing)
 
     def _push_imu(self):
         """Send current IMU at 20Hz; stale cached values keep their source ID and age."""
@@ -571,7 +597,15 @@ class GroundStationBridgeNode(Node):
         self._send_feedback(state, conn)
 
     def destroy_node(self):
-        """Stop only the read-only link worker before normal ROS node cleanup."""
+        """退出时停止接收新连接，唤醒各独立写线程并关闭采样器。"""
+        self._closing.set()
+        self._server_thread.join(timeout=1.2)
+        with self._tcp_clients_lock:
+            clients = list(self._tcp_clients)
+        for _, sender in clients:
+            sender.close()
+        for _, sender in clients:
+            sender.join(timeout=.2)
         self._network_monitor.close()
         return super().destroy_node()
 

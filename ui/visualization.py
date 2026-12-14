@@ -6,6 +6,7 @@ Data Visualization Components
 """
 
 import csv
+from bisect import bisect_left
 import datetime
 from pathlib import Path
 
@@ -27,6 +28,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from communication.base import FishState
 from ui.system_status import SystemStatusWidget
 from ui.save_paths import default_export_path
+from ui.sensor_samples import SensorSamples
 from config import PLOT_UPDATE_RATE, UI_CONFIG
 
 
@@ -76,9 +78,11 @@ class DataVisualizationWidget(QWidget):
         }
         
         self.start_time = time.time()
+        self._start_mono = time.monotonic()
+        self._last_sensor = {}
         self.plot_enabled = True  # 绘图开关状态
-        self.sliding_time = False  # 时间轴模式：False=全局，True=滑动窗口
-        self.sliding_window_seconds = 10.0
+        self.sliding_time = True  # 默认最近一分钟，全局模式保留全部历史
+        self.sliding_window_seconds = 60.0
         self.follow_latest = True  # 视图跟随最新数据；用户缩放/拖动后转自由视察
         self._syncing_time_axes = False
         self._init_ui()
@@ -162,8 +166,8 @@ class DataVisualizationWidget(QWidget):
         mode_row = QHBoxLayout()
         action_row = QHBoxLayout()
         self.global_time_cb = QRadioButton("全局时间序列")
-        self.global_time_cb.setChecked(True)
         self.sliding_time_cb = QRadioButton("滑动窗口")
+        self.sliding_time_cb.setChecked(self.sliding_time)
         self.time_mode_group = QButtonGroup(self)
         self.time_mode_group.setExclusive(True)
         self.time_mode_group.addButton(self.global_time_cb)
@@ -174,7 +178,7 @@ class DataVisualizationWidget(QWidget):
         self.sliding_window_input.setRange(1, 3600)
         self.sliding_window_input.setValue(int(self.sliding_window_seconds))
         self.sliding_window_input.setSuffix(" 秒")
-        self.sliding_window_input.setEnabled(False)
+        self.sliding_window_input.setEnabled(self.sliding_time)
         self.sliding_window_input.setKeyboardTracking(False)
         self.sliding_window_input.valueChanged.connect(
             self._on_sliding_window_changed)
@@ -232,7 +236,7 @@ class DataVisualizationWidget(QWidget):
         }
         
         # 底部状态栏显示当前深度
-        self.z_status_label = QLabel("当前深度: Z: 0.000 m")
+        self.z_status_label = QLabel("深度：暂无数据")
         self.z_status_label.setStyleSheet("font-size: 11pt; padding: 5px; background-color: #f0f0f0;")
         # RPY-t图
         self.rpy_plot = pg.PlotWidget(title="姿态角-时间图")
@@ -261,7 +265,7 @@ class DataVisualizationWidget(QWidget):
             legend.updateSize()
         
         # 底部状态栏显示当前姿态角
-        self.rpy_status_label = QLabel("当前姿态: Roll: 0.000, Pitch: 0.000, Yaw: 0.000")
+        self.rpy_status_label = QLabel("姿态：暂无数据")
         self.rpy_status_label.setStyleSheet("font-size: 11pt; padding: 5px; background-color: #f0f0f0;")
 
         # 可导出画布：只包含当前显示的两张时间序列图与数值标签，
@@ -615,6 +619,73 @@ class DataVisualizationWidget(QWidget):
         self.gl_widget.addItem(self.arrow_head)
 
 
+    def add_sensor_sample(self, received, kind, state, zero):
+        """双目异步样本独立成行：不用另一传感器的缓存补空位。"""
+        if not self.plot_enabled or received < self._start_mono:
+            return
+        values = {'time': received-self._start_mono}
+        if kind == 'imu':
+            values.update(state.orientation)
+        else:
+            depth = state.depth
+            values.update(d_raw1=depth.get('raw_1'), d_raw2=depth.get('raw_2'),
+                          d_filt1=depth.get('filtered_1'), d_filt2=depth.get('filtered_2'))
+            if depth.get('fused') is not None:
+                values['d_cal'] = depth['fused'] - zero
+        for key, series in self.data_history.items():
+            series.append(values.get(key))
+        self._last_sensor[kind] = (received, values)
+
+    def _sensor_points(self, key, start, kind):
+        """跳过其他通道的空位，在本通道长时间缺样处插入仅用于显示的断点。"""
+        times = self.data_history['time']
+        values = self.data_history[key]
+        x, y = [], []
+        for index in range(start, len(times)):
+            value = values[index]
+            if value is None:
+                continue
+            stamp = times[index]
+            if x and stamp-x[-1] > SensorSamples.timeout[kind]:
+                x.append(stamp)
+                y.append(float('nan'))
+            x.append(stamp)
+            y.append(value)
+        return x, y
+
+    def _draw_sensor_series(self):
+        """只扫描可见时间段，姿态和深度分别显示最新值与过期状态。"""
+        now = time.monotonic()
+        times = self.data_history['time']
+        end = times[-1]
+        start = self._time_window_min(times) if self.follow_latest else times[0]
+        index = bisect_left(times, start)
+        for key, curve in self._depth_curves.items():
+            curve.setData(*self._sensor_points(key, index, 'depth'), connect='finite')
+        for key, curve in [('roll', self.roll_curve), ('pitch', self.pitch_curve), ('yaw', self.yaw_curve)]:
+            curve.setData(*self._sensor_points(key, index, 'imu'), connect='finite')
+        if self.follow_latest:
+            for plot in (self.z_plot, self.rpy_plot):
+                plot.getViewBox().setXRange(start, end+.05 if self.sliding_time else max(end+.5, 5.), padding=0)
+                plot.getViewBox().enableAutoRange(y=True)
+        depth_at, depth = self._last_sensor.get('depth', (None, {}))
+        status = '深度：暂无数据'
+        if depth_at is not None and now-depth_at > SensorSamples.timeout['depth']:
+            status = '深度：数据超时'
+        elif 'd_cal' in depth:
+            status = f"标定后深度: {depth['d_cal']:.1f} cm"
+        self.z_status_label.setText(status)
+        imu_at, imu = self._last_sensor.get('imu', (None, {}))
+        fresh = imu_at is not None and now-imu_at <= SensorSamples.timeout['imu']
+        for key, label in [('roll', self.roll_label), ('pitch', self.pitch_label), ('yaw', self.yaw_label)]:
+            label.setText(f"{key.title()}: {imu[key]:.3f}" if fresh else f"{key.title()}: --")
+        if fresh:
+            self.rpy_status_label.setText(
+                f"当前姿态: Roll: {imu['roll']:.3f}, Pitch: {imu['pitch']:.3f}, Yaw: {imu['yaw']:.3f}")
+            self._update_attitude_visualization(imu['roll'], imu['pitch'], imu['yaw'])
+        else:
+            self.rpy_status_label.setText('姿态：数据超时' if imu_at is not None else '姿态：暂无数据')
+
     def update_data(self, fish_state: FishState):
         """更新数据"""
         # 检查绘图是否开启
@@ -645,6 +716,9 @@ class DataVisualizationWidget(QWidget):
         
     def _update_plots(self):
         """更新图表"""
+        if self._last_sensor:
+            self._draw_sensor_series()
+            return
         if len(self.data_history['time']) < 2:
             return
             
@@ -994,6 +1068,10 @@ class DataVisualizationWidget(QWidget):
         for key in self.data_history:
             self.data_history[key].clear()
         self.start_time = time.time()
+        self._start_mono = time.monotonic()
+        self._last_sensor.clear()
+        self.z_status_label.setText('深度：暂无数据')
+        self.rpy_status_label.setText('姿态：暂无数据')
         
         # 清空图表显示
         self.xy_curve.setData([], [])

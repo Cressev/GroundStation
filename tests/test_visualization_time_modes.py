@@ -40,12 +40,30 @@ def populate_history(widget, seconds):
             widget.data_history[key].append(float(second))
 
 
+def test_default_window_is_sixty_seconds_and_history_remains_available():
+    """启动时选中60秒滑窗，全局仍能看到比窗口更早的数据。"""
+    ensure_app()
+    widget = DataVisualizationWidget()
+    widget.update_timer.stop()
+    assert widget.sliding_time_cb.isChecked() and widget.sliding_time
+    assert widget.sliding_window_input.isEnabled()
+    assert widget.sliding_window_input.value() == widget.sliding_window_seconds == 60
+    populate_history(widget, 120)
+    widget._update_plots()
+    assert widget.current_visible_time_range() == (60., 120.)
+    assert widget.roll_curve.getData()[0][0] == 60.
+    widget.global_time_cb.setChecked(True)
+    assert widget.current_visible_time_range() == (0., 120.)
+    widget.close()
+
+
 def test_global_mode_keeps_complete_history_independent_of_sliding_window():
     """滑动窗口只影响显示，切回全局后必须恢复全部数据。"""
     ensure_app()
     widget = DataVisualizationWidget()
     widget.update_timer.stop()
     populate_history(widget, 30)
+    widget.global_time_cb.setChecked(True)
 
     widget._update_plots()
     global_x, _ = widget.z_curve.getData()

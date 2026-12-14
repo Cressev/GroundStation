@@ -281,7 +281,6 @@ def bridge():
     obj._sensor_sequences = dict(imu=0, depth=0)
     obj._imu_cache = obj._depth_cache = None
     obj._tcp_clients_lock = threading.Lock()
-    obj._tcp_send_lock = threading.Lock()
     obj._depth_lock = threading.RLock()
     obj._depth_control = BoardDepthControl()
     obj._depth_timer = Mock()
@@ -342,22 +341,15 @@ def test_bridge_depth_invalid_fields_are_json_null_and_sample_stamps_do_not_refr
 
 
 def test_bridge_whole_lines_are_serialized_across_writers(bridge):
-    """Independent IMU/depth/telemetry writers use one lock per complete JSON frame."""
-    frames = []
-
-    class Client:
-        """Record complete messages without a network or ROS executor."""
-
-        def sendall(self, data):
-            """Assert the common send lock is held before recording a complete line."""
-            assert bridge._tcp_send_lock.locked()
-            frames.append(json.loads(data))
-
-    bridge._tcp_clients = [(Client(), None)]
+    """ROS callback submits one complete sample, never calling sendall itself."""
+    client, sender = Mock(), Mock()
+    bridge._tcp_clients = [(client, sender)]
     bridge._on_imu(imu_message())
     bridge._push_imu()
-    assert frames[-1]['type'] == 'imu'
-    assert frames[-1]['sample_id'] == 'test-boot:imu:1'
+    client.sendall.assert_not_called()
+    kind, frame = sender.offer.call_args.args
+    assert kind == frame['type'] == 'imu'
+    assert frame['sample_id'] == 'test-boot:imu:1'
 
 
 def test_pico_blocks_heading_pectoral_values_while_depth_is_enabled(bridge):

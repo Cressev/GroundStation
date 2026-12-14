@@ -1,11 +1,11 @@
-"""机器鱼管理：只对已连接且停控的真实对端执行一次确认过的操作。"""
+"""区分本机程序重开和机器鱼远程重启，两者独立确认。"""
 from ipaddress import IPv4Address
 from pathlib import Path
 import re
 import time
 
 from PyQt5.QtCore import QObject, QProcess, QTimer, Qt
-from PyQt5.QtWidgets import QDialog, QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout
+from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout
 
 
 HELPER = Path(__file__).resolve().parents[1] / 'board_support' / 'restart_fish.py'
@@ -41,8 +41,14 @@ class RestartMenu(QObject):
         self.w = window
         self.button = QPushButton('重启')
         menu = QMenu(self.button)
+        self.relaunch = None
+        self.local_action = menu.addAction('重启地面站程序', self.request_local)
+        menu.addSeparator()
+        self.remote_actions = []
         for mode, title in TITLES.items():
-            menu.addAction(title, lambda checked=False, key=mode: self.request(key))
+            action = menu.addAction(title, lambda checked=False, key=mode: self.request(key))
+            self.remote_actions.append(action)
+        menu.aboutToShow.connect(self.refresh)
         self.button.setMenu(menu)
         self.button.setEnabled(False)
         self.phase = ''
@@ -67,16 +73,17 @@ class RestartMenu(QObject):
     def busy(self):
         return bool(self.phase)
 
-    def blocked(self):
+    def blocked(self, local=False):
         """动作提交前必须重新检查，不能仅凭按钮上次的颜色放行。"""
         w = self.w
-        if w._fish_connection_state != 'connected' or not w.communication or not w.communication.connected:
+        offline = local and w._fish_connection_state == 'disconnected' and w.communication is None
+        if not offline and (w._fish_connection_state != 'connected' or not w.communication or not w.communication.connected):
             return '请先连接机器鱼'
         hub = w.axis_coordinator
         if w._control_armed or (hub and (hub.heading_enabled or hub.depth_enabled)):
             return '请先停止航向和深度控制'
         if w.variant == 'dual':
-            if (w.video_widget.recording or w.video_widget._record_finalizing or
+            if (w.video_widget.recording or w.video_widget.board_rec_on or w.video_widget._record_finalizing or
                     w.top_camera_widget.recording or w.top_camera_widget.record_worker is not None or
                     w.depth_panel.recording):
                 return '请先结束录像和数据记录，并等待保存完成'
@@ -85,6 +92,8 @@ class RestartMenu(QObject):
             if (fish.recording or '正在机器鱼上保存' in fish.recording_label.text() or
                     w.video_widget.external_camera_widget.camera_thread.is_recording()):
                 return '请先结束录像并等待保存完成'
+        if offline:
+            return ''
         if not self.last_state or self.last_state[0] is not w.communication or time.monotonic()-self.last_state[2] > 3:
             return '等待最新的板端状态'
         state = self.last_state[1]
@@ -102,9 +111,41 @@ class RestartMenu(QObject):
         return ''
 
     def refresh(self):
-        reason = '正在处理重启' if self.busy else self.blocked()
-        self.button.setEnabled(not reason)
-        self.button.setToolTip(reason or '重启服务或控制板，重连后保持停控')
+        busy = self.busy or self.relaunch is not None
+        reason = '正在处理重启' if busy else self.blocked(local=True)
+        remote = not busy and not self.blocked()
+        self.local_action.setEnabled(not reason)
+        for action in self.remote_actions:
+            action.setEnabled(remote)
+        self.button.setEnabled(not reason or remote)
+        self.button.setToolTip(reason or ('重启地面站程序、服务或控制板' if remote else '仅重启本机地面站程序'))
+
+    def request_local(self):
+        """正常关闭成功后，由主入口在事件循环退出时启动一次新进程。"""
+        if self.busy or self.relaunch is not None or self.blocked(local=True):
+            return
+        w = self.w
+        source = w.communication
+        state = w._fish_connection_state
+        answer = QMessageBox.question(w, '重启地面站程序',
+            '只重启电脑上的地面站，不重启机器鱼或板端服务。\n'
+            '当前连接会断开，未保存的曲线和参数修改将丢失。\n'
+            '重开后沿用当前鱼型，不自动连接或启动控制。确定重启？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        if (self.busy or self.relaunch is not None or source is not w.communication
+                or state != w._fish_connection_state or self.blocked(local=True)):
+            w._log_message('地面站重启已取消：连接或运行状态发生变化')
+            return
+        self.relaunch = (w.variant, w.isMaximized())
+        self.refresh()
+        w._log_message('重启地面站程序：正在关闭本机窗口，保留当前鱼型')
+        if not w.close():
+            self.relaunch = None
+            self.refresh()
+            return
+        QApplication.quit()
 
     def endpoints(self):
         """从真实主连接取地址，只允许本窗口的主连接和可选深度连接。"""
@@ -120,7 +161,7 @@ class RestartMenu(QObject):
         return host, peers
 
     def request(self, mode):
-        if self.busy or self.blocked():
+        if self.busy or self.relaunch is not None or self.blocked():
             return
         w = self.w
         source = w.communication

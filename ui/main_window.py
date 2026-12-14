@@ -1908,6 +1908,9 @@ class MainWindow(QMainWindow):
             self._disconnect_from_fish()
         if isinstance(self.video_widget, StereoFishCameraWidget):
             self.video_widget.shutdown()
+        elif self.restart.relaunch is not None:
+            # 单关节两个视频页持有独立线程；先释放设备再让新进程枚举相机。
+            self.video_widget.close()
         if self.variant == 'dual':
             self.controllers['xbox']._poll_timer.stop()
             self.controllers['xbox']._stop_vibration()

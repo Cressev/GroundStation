@@ -1,4 +1,6 @@
-"""模拟 SSH 和套接字，绝不重启真实设备。"""
+"""模拟 SSH、套接字和本机重开；不操作真实设备。"""
+from pathlib import Path
+import sys
 from unittest.mock import Mock, patch
 import time
 
@@ -58,8 +60,88 @@ def test_layout_and_guards(ready, variant):
         depth_control={'enabled': True}), time.monotonic())
     assert not r.button.isEnabled()
     w._handle_connection_changed(w.communication, False)
-    assert not r.button.isEnabled()
+    assert r.button.isEnabled() and r.local_action.isEnabled()
+    assert not any(action.isEnabled() for action in r.remote_actions)
     r.run.assert_not_called()
+
+
+@pytest.mark.parametrize("variant", ["dual", "single"])
+def test_local_offline_restarts_only_after_confirmation(windows, variant):
+    w = windows[0](variant)
+    w.showMaximized()
+    QApplication.processEvents()
+    r = w.restart
+    assert r.local_action.text() == "重启地面站程序"
+    assert r.local_action.isEnabled()
+    assert not any(a.isEnabled() for a in r.remote_actions)
+    with patch.object(QMessageBox, 'question', side_effect=[QMessageBox.No, QMessageBox.Yes]), \
+            patch.object(r, 'run') as ssh, patch.object(QApplication, 'quit') as quit_app:
+        r.local_action.trigger()
+        assert w.isVisible() and r.relaunch is None
+        r.local_action.trigger()
+        r.request_local()
+        assert r.relaunch == (variant, True) and not w.isVisible()
+        quit_app.assert_called_once()
+        ssh.assert_not_called()
+
+
+@pytest.mark.parametrize('variant', ['dual', 'single'])
+def test_local_connected_disconnects_without_ssh(ready, variant):
+    w = ready(variant)
+    source = w.communication
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), \
+            patch.object(QApplication, 'quit') as quit_app:
+        w.restart.local_action.trigger()
+        quit_app.assert_called_once()
+    assert not source.connected and w.restart.relaunch == (variant, False)
+    w.restart.run.assert_not_called()
+
+
+def test_local_check_again_and_reject_close(ready):
+    w = ready()
+    r = w.restart
+    def changed(*args):
+        w.video_widget._record_finalizing = True
+        return QMessageBox.Yes
+    with patch.object(QMessageBox, 'question', side_effect=changed), patch.object(w, 'close') as close:
+        r.request_local()
+        close.assert_not_called()
+    assert r.relaunch is None
+    w.video_widget._record_finalizing = False
+    with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), \
+            patch.object(w, 'close', return_value=False), patch.object(QApplication, 'quit') as quit_app:
+        r.request_local()
+        quit_app.assert_not_called()
+        assert r.relaunch is None and r.local_action.isEnabled()
+    r.run.assert_not_called()
+
+
+def test_offline_restart_blocked_by_recording_and_busy(windows):
+    w = windows[0]('dual')
+    r = w.restart
+    for obj, field, value in [(w.video_widget, '_record_finalizing', True),
+                              (w.top_camera_widget, 'record_worker', object()),
+                              (w.depth_panel, 'recording', True),
+                              (w.video_widget, 'board_rec_on', True),
+                              (r, 'phase', 'waiting'),
+                              (w, '_fish_connection_state', 'connecting')]:
+        with patch.object(obj, field, value), patch.object(QMessageBox, 'question') as confirm:
+            r.refresh()
+            assert not r.local_action.isEnabled()
+            r.request_local()
+            confirm.assert_not_called()
+
+
+def test_restart_arguments():
+    import main
+    assert main.restart_options([]) is None
+    assert main.restart_options(['--restart-groundstation', 'invalid', 'normal']) is None
+    with patch.object(main.subprocess, 'Popen') as spawn:
+        main.relaunch('dual', True)
+        command = spawn.call_args.args[0]
+        assert command[:2] == [sys.executable, str(Path(main.__file__).resolve())]
+        assert main.restart_options(command[2:]) == ('dual', True)
+        assert spawn.call_args.kwargs['cwd'] == str(Path(main.__file__).resolve().parent)
 
 
 def test_confirmation_rechecks_original_connection(ready):

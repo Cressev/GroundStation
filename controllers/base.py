@@ -167,7 +167,7 @@ class KeyboardController(ControllerBase):
                                      QLabel, QGroupBox, QGridLayout,
                                      QPushButton, QComboBox,
                                      QSizePolicy)
-        from ui.numeric_inputs import NoWheelDoubleSpinBox, NoWheelSpinBox
+        from ui.numeric_inputs import NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelSpinBox
         from PyQt5.QtCore import Qt
         from PyQt5.QtGui import QFont
         
@@ -305,14 +305,14 @@ class KeyboardController(ControllerBase):
         if self._enable_experiments:
             experiment_group = QGroupBox("自动转弯实验")
             experiment_layout = QGridLayout(experiment_group)
-            self._experiment_speed = QComboBox()
+            self._experiment_speed = NoWheelComboBox()
             self._experiment_speed.addItem("慢速", "slow")
             self._experiment_speed.addItem("快速", "fast")
-            self._experiment_kind = QComboBox()
+            self._experiment_kind = NoWheelComboBox()
             self._experiment_kind.addItem("仅偏置", "bias")
             if self._enable_kappa:
                 self._experiment_kind.addItem("仅 κ（直接使用所设值）", "kappa")
-            self._experiment_direction = QComboBox()
+            self._experiment_direction = NoWheelComboBox()
             self._experiment_direction.addItem("负偏置", -1)
             self._experiment_direction.addItem("正偏置", 1)
             self._experiment_straight = NoWheelDoubleSpinBox()
@@ -323,6 +323,14 @@ class KeyboardController(ControllerBase):
             self._experiment_turn.setRange(0.1, 300.0)
             self._experiment_turn.setValue(5.0)
             self._experiment_turn.setSuffix(" s")
+            self._experiment_path = self._params_path.with_name(
+                f'{self._params_path.stem}_experiment.json')
+            self._restore_experiment_inputs()
+            for combo in (self._experiment_speed, self._experiment_kind, self._experiment_direction):
+                combo.currentIndexChanged.connect(self._save_experiment_inputs)
+            for spin in (self._experiment_straight, self._experiment_turn):
+                spin.setKeyboardTracking(False)
+                spin.valueChanged.connect(self._save_experiment_inputs)
             for row, (label, control) in enumerate((("速度", self._experiment_speed),
                     ("实验类型", self._experiment_kind), ("偏置方向", self._experiment_direction),
                     ("直游时长", self._experiment_straight), ("转弯时长", self._experiment_turn))):
@@ -534,6 +542,45 @@ class KeyboardController(ControllerBase):
             self.status_changed.emit(f"控制参数保存失败: {e}")
             return False
 
+    def _restore_experiment_inputs(self):
+        """只恢复已知输入，忽略无效字段；绝不恢复运动、计时器或运行阶段。"""
+        try:
+            saved = json.loads(self._experiment_path.read_text(encoding='utf-8-sig'))
+            if not isinstance(saved, dict):
+                raise ValueError('格式应为 JSON 对象')
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as error:
+            self.status_changed.emit(f'自动转弯实验参数读取失败，使用默认值：{error}')
+            return
+        for key, combo in (('speed', self._experiment_speed), ('kind', self._experiment_kind),
+                           ('direction', self._experiment_direction)):
+            value = saved.get(key)
+            for index in range(combo.count()):
+                option = combo.itemData(index)
+                if type(value) is type(option) and value == option:
+                    combo.setCurrentIndex(index)
+                    break
+        for key, spin in (('straight', self._experiment_straight), ('turn', self._experiment_turn)):
+            value = saved.get(key)
+            if type(value) in (int, float) and spin.minimum() <= value <= spin.maximum():
+                spin.setValue(value)
+
+    def _experiment_inputs(self):
+        """读取下一次实验使用的五项输入，不包含运行状态和开环参数。"""
+        return dict(speed=self._experiment_speed.currentData(),
+                    kind=self._experiment_kind.currentData(),
+                    direction=self._experiment_direction.currentData(),
+                    straight=self._experiment_straight.value(),
+                    turn=self._experiment_turn.value())
+
+    def _save_experiment_inputs(self):
+        """实验设置独立写入，不触发应用键盘参数、重新计时或发送命令。"""
+        try:
+            write_keyboard_parameters(self._experiment_path, self._experiment_inputs())
+        except (OSError, ValueError) as error:
+            self.status_changed.emit(f'自动转弯实验参数保存失败：{error}')
+
     def _start_experiment_from_widget(self):
         """仅在鱼型支持且控制已启动时开启定时实验。"""
         if not self._enable_experiments:
@@ -543,14 +590,12 @@ class KeyboardController(ControllerBase):
             self.status_changed.emit("请先连接机器鱼并启动键盘航向控制")
             return
         params = dict(self._keyboard_params)
-        speed = self._experiment_speed.currentData()
+        inputs = self._experiment_inputs()
+        speed = inputs['speed']
         if params[speed + "_frequency"] <= 0 or params[speed + "_amplitude"] <= 0:
             self.status_changed.emit("实验频率和幅度必须大于零，请先应用参数")
             return
-        self._experiment = dict(params=params, speed=speed,
-            kind=self._experiment_kind.currentData(), direction=self._experiment_direction.currentData(),
-            straight=self._experiment_straight.value(), turn=self._experiment_turn.value(),
-            started=time.monotonic(), stage="straight")
+        self._experiment = dict(params=params, **inputs, started=time.monotonic(), stage="straight")
         self._motion_state = speed + "_forward"
         self._last_sent_command = None
         self.status_changed.emit(f"自动实验开始：直游，地面站时间 {time.time():.3f}")

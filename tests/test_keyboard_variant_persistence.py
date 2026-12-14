@@ -109,3 +109,87 @@ def test_invalid_variant_cannot_choose_arbitrary_paths(store):
     """Only known fish variants are accepted as filename suffixes."""
     with pytest.raises(ValueError):
         KeyboardController(variant='../other')
+
+
+def test_experiment_survives_restart_without_apply_or_motion(windows, store):
+    """Five independent inputs survive closing the window without applying or starting."""
+    make, _, _ = windows
+    first = make('dual')
+    keyboard = first.controllers['keyboard']
+    keyboard.get_control_widget()
+    sent = []
+    keyboard.control_command_generated.connect(sent.append)
+    before = keyboard._params_path.read_bytes()
+    keyboard._param_inputs['slow_frequency'].setValue(3.5)
+    keyboard._experiment_speed.setCurrentIndex(1)
+    keyboard._experiment_kind.setCurrentIndex(1)
+    keyboard._experiment_direction.setCurrentIndex(1)
+    keyboard._experiment_straight.setValue(8.25)
+    keyboard._experiment_turn.setValue(100.)
+    assert not sent and keyboard._params_path.read_bytes() == before
+    first.close()
+    second = make('dual')
+    restored = second.controllers['keyboard']
+    restored.get_control_widget()
+    assert restored._experiment_speed.currentData() == 'fast'
+    assert restored._experiment_kind.currentData() == 'kappa'
+    assert restored._experiment_direction.currentData() == 1
+    assert restored._experiment_straight.value() == 8.25
+    assert restored._experiment_turn.value() == 100.
+    assert restored._param_inputs['slow_frequency'].value() == 1.23
+    assert not restored.active and restored._experiment is None and restored._motion_state == 'stop'
+    assert second.communication is None
+    single = make('single').controllers['keyboard']
+    single.get_control_widget()
+    assert not hasattr(single, '_experiment_kind')
+
+
+def test_experiment_invalid_fields_are_ignored_and_file_preserved(store):
+    """Reject dangerous runtime fields, unsupported modes, nonfinite or out-of-range values."""
+    path = store[0].with_name('keyboard_params_dual_experiment.json')
+    path.write_text(json.dumps(dict(speed='fast', kind='missing', direction=True,
+                                   straight=301., turn=float('nan'), started=1)), encoding='utf-8')
+    before = path.read_bytes()
+    c = KeyboardController(variant='dual')
+    c.get_control_widget()
+    assert c._experiment_speed.currentData() == 'fast'
+    assert c._experiment_kind.currentData() == 'bias'
+    assert c._experiment_direction.currentData() == -1
+    assert c._experiment_straight.value() == c._experiment_turn.value() == 5.
+    assert c._experiment is None and path.read_bytes() == before
+
+
+def test_experiment_corrupt_json_and_write_failure(store, monkeypatch):
+    """A corrupt local file cannot prevent startup; failed replacement leaves it intact."""
+    path = store[0].with_name('keyboard_params_dual_experiment.json')
+    path.write_bytes(b'bad')
+    c = KeyboardController(variant='dual')
+    c.get_control_widget()
+    assert c._experiment_turn.value() == 5.
+    messages = []
+    c.status_changed.connect(messages.append)
+    monkeypatch.setattr('controllers.base.os.replace', Mock(side_effect=OSError('locked')))
+    c._experiment_turn.setValue(12.)
+    assert path.read_bytes() == b'bad' and not list(path.parent.glob('.*.tmp'))
+    assert any('保存失败' in msg for msg in messages)
+
+
+def test_experiment_changes_only_the_next_run(store):
+    """A running experiment keeps its snapshot and never replays on restart."""
+    c = KeyboardController(variant='dual')
+    c.get_control_widget()
+    c._experiment_straight.setValue(8.)
+    c._experiment_turn.setValue(100.)
+    c._experiment_kind.setCurrentIndex(1)
+    c._active = True  # isolated controller; no timer, TCP or hardware
+    c._start_experiment_from_widget()
+    snapshot = dict(c._experiment)
+    c._experiment_turn.setValue(15.)
+    assert c._experiment == snapshot and snapshot['turn'] == 100.
+    c.deactivate()
+    c._apply_parameters_from_widget()
+    fresh = KeyboardController(variant='dual')
+    fresh.get_control_widget()
+    assert fresh._experiment_inputs() == dict(speed='slow', kind='kappa',
+                                             direction=-1, straight=8., turn=15.)
+    assert fresh._experiment is None and not fresh.active

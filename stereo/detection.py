@@ -1,10 +1,14 @@
 """左目目标检测：可选 ONNX Runtime、等比填充和按类别抑制重叠框。"""
 
 import ast
+import multiprocessing
+import os
 from pathlib import Path
+import sys
 import threading
 import time
 
+import stereo_runtime  # spawn 子进程也保持与主程序相同的 OpenCV
 import cv2
 import numpy as np
 
@@ -17,7 +21,7 @@ CONFIDENCE = 0.35
 class YoloDetector:
     """读取 Ultralytics Detect 的未内置 NMS 输出 [1, 4 + 类别数, N]。"""
 
-    def __init__(self, path):
+    def __init__(self, path, cuda=False):
         if Path(path).suffix.lower() != ".onnx" or not Path(path).is_file():
             raise ValueError("请选择存在的 ONNX 权重")
         try:
@@ -26,9 +30,16 @@ class YoloDetector:
             raise RuntimeError("请在地面站环境安装 onnxruntime") from exc
 
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 3
+        options.intra_op_num_threads = 1 if cuda else 3
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        provider = "CUDAExecutionProvider" if cuda else "CPUExecutionProvider"
+        if provider not in ort.get_available_providers():
+            raise RuntimeError("当前 ONNX Runtime 不支持 " + provider)
+        self.session = ort.InferenceSession(str(path), options, providers=[provider])
+        if self.session.get_providers()[0] != provider:
+            raise RuntimeError("CUDA 初始化失败，请检查 CUDA 12 和 cuDNN 9")
+        self.session.disable_fallback()
+        self.device = "GPU" if cuda else "CPU"
         inputs, outputs = self.session.get_inputs(), self.session.get_outputs()
         meta = self.session.get_modelmeta().custom_metadata_map
         if (len(inputs) != 1 or len(outputs) != 1 or meta.get("task", "detect") != "detect"
@@ -90,10 +101,86 @@ def decode(pred, names, dx, dy, width, height):
             for i in np.asarray(keep).ravel()[:30]]
 
 
+def _cuda_main(pipe, path):
+    """仅子进程可见的 CUDA 依赖；不改变主进程的图像增强运行库。"""
+    try:
+        runtime = MODEL_DIR.parents[1] / ".runtime" / "onnx-gpu"
+        if (runtime / "onnxruntime").is_dir():
+            sys.path.insert(0, str(runtime))
+        if sys.platform == "win32":
+            default = Path(sys.prefix).parent / "yolov8/Lib/site-packages/torch/lib"
+            dll_dir = Path(os.environ.get("GS_CUDA_DLL_DIR", default))
+            if dll_dir.is_dir():
+                os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ["PATH"]
+                dll_handle = os.add_dll_directory(str(dll_dir))  # 保持到 CUDA 延迟加载完成
+        model = YoloDetector(path, cuda=True)
+        pipe.send({"device": model.device})
+        while True:
+            frame = pipe.recv()
+            if frame is None:
+                return
+            pipe.send({"boxes": model(frame)})
+    except (BrokenPipeError, EOFError):
+        pass
+    except Exception as exc:
+        pipe.send({"error": str(exc)[:300]})
+    finally:
+        pipe.close()
+
+
+class CudaDetector:
+    """阻塞通信只发生在识别工作线程，同一时刻最多传一张左图。"""
+
+    def __init__(self, path):
+        ctx = multiprocessing.get_context("spawn")
+        self.pipe, child = ctx.Pipe()
+        self.process = ctx.Process(target=_cuda_main, args=(child, path), daemon=True)
+        try:
+            self.process.start()
+            child.close()
+            self.device = self._read(30)["device"]
+        except Exception:
+            child.close()
+            self.close()
+            raise
+
+    def _read(self, timeout):
+        if not self.pipe.poll(timeout):
+            raise TimeoutError("CUDA 响应超时")
+        result = self.pipe.recv()
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        return result
+
+    def __call__(self, frame):
+        self.pipe.send(frame)
+        return self._read(5)["boxes"]
+
+    def close(self):
+        self.pipe.close()
+        if self.process.pid:
+            self.process.join(.5)
+            if self.process.is_alive():
+                self.process.terminate()
+                self.process.join(1)
+
+
+def load_detector(path):
+    """CUDA 初始化或预热失败才回退，预览仍可使用。"""
+    if not Path(path).is_file():
+        raise ValueError("找不到识别权重")
+    try:
+        return CudaDetector(path)
+    except Exception as exc:
+        model = YoloDetector(path)
+        model.fallback = str(exc) or type(exc).__name__
+        return model
+
+
 class DetectionWorker:
     """单个后台线程；只留最新输入和最新结果，加载和释放模型也不在界面线程。"""
 
-    def __init__(self, factory=YoloDetector):
+    def __init__(self, factory=load_detector):
         self.factory = factory
         self.condition = threading.Condition()
         self.closed = False
@@ -129,37 +216,42 @@ class DetectionWorker:
 
     def _run(self):
         loaded = model = None
-        last_start = 0
+        next_start = 0
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.closed or self.path != loaded or self.pending)
                 if self.closed:
-                    return
+                    break
                 path, generation = self.path, self.generation
                 loading = path != loaded
                 if not loading:
-                    delay = last_start + 1/self.pending[2] - time.perf_counter()
+                    delay = next_start - time.perf_counter()
                     if delay > 0:
                         self.condition.wait(delay)
                         continue
-                    stamp, frame, _ = self.pending
+                    stamp, frame, fps = self.pending
                     self.pending = None
             try:
                 if loading:
+                    if isinstance(model, CudaDetector):
+                        model.close()
                     model = None
                     loaded = None
                     if not path:
                         continue
                     model = self.factory(path)
                     loaded = path
-                    last_start = 0
+                    next_start = 0
                     result = {"ready": True}
                 else:
-                    last_start = time.perf_counter()
-                    if last_start - stamp > MAX_AGE:
+                    start = time.perf_counter()
+                    if start - stamp > MAX_AGE:
                         continue
+                    # 按绝对节拍限速，吸收定时器抖动；长停顿后不补跑遗漏帧。
+                    next_start = max(next_start, start - .45/fps) + 1/fps
                     boxes = model(frame)
                     result = dict(stamp=stamp, boxes=boxes, finished=time.perf_counter())
+                result.update(device=getattr(model, "device", "CPU"), fallback=getattr(model, "fallback", ""))
             except Exception as exc:
                 result = {"error": str(exc)[:300] or type(exc).__name__}
             with self.condition:
@@ -167,3 +259,5 @@ class DetectionWorker:
                     if "error" in result:
                         self.path = self.pending = None
                     self.output = result
+        if isinstance(model, CudaDetector):
+            model.close()

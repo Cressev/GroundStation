@@ -22,10 +22,12 @@ class DetectionBar(QWidget):
         self.settings = settings
         self.label = label
         self.worker = None
+        self.device = None
         self.timestamps = deque()
         self.last_frame = self.last_stamp = self.shape = None
         self.timer = QTimer(self)
-        self.timer.setInterval(20)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.setInterval(10)
         self.timer.timeout.connect(self.poll)
         self.enabled_box = QCheckBox("左目识别")
         self.enabled_box.setToolTip("仅本机预览叠框，截图、录像、右目和增强页不叠框")
@@ -45,7 +47,7 @@ class DetectionBar(QWidget):
         self.rate.setToolTip("识别上限，与相机采集、录像和显示帧率相互独立")
         for fps in (5, 10, 15, 20, 30):
             self.rate.addItem(f"{fps} FPS", fps)
-        self.rate.setCurrentIndex(2)
+        self.rate.setCurrentIndex(self.rate.findData(30))
         self.status = QLabel("识别已关")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -99,6 +101,7 @@ class DetectionBar(QWidget):
         self._toggle(self.enabled_box.isChecked())
 
     def _toggle(self, enabled):
+        self.device = None
         if enabled and self.worker is None:
             self.worker = DetectionWorker()
         self.reset_source()
@@ -139,8 +142,12 @@ class DetectionBar(QWidget):
             self.status.setText("识别失败 · 悬停查看")
             self.status.setToolTip(result["error"])
             return
+        if result and "device" in result:
+            self.device = result["device"]
+            if result["fallback"]:
+                self.status.setToolTip("CUDA 不可用，已回退 CPU：" + result["fallback"])
         if result and "ready" in result:
-            self.status.setText("等待左目" if not self.last_frame else "识别中…")
+            self.status.setText(self.device + (" 等待左目" if not self.last_frame else " 识别中…"))
         if result and "boxes" in result:
             self.timestamps.append(result["finished"])
             while len(self.timestamps) > 2 and now - self.timestamps[0] > 1.5:
@@ -151,7 +158,7 @@ class DetectionBar(QWidget):
                 fps = "—"
                 if len(self.timestamps) > 1 and self.timestamps[-1] > self.timestamps[0]:
                     fps = f"{(len(self.timestamps)-1)/(self.timestamps[-1]-self.timestamps[0]):.1f}"
-                self.status.setText(f"识别 {fps} FPS · {len(result['boxes'])} 个")
+                self.status.setText(f"{self.device} {fps} FPS · {len(result['boxes'])} 个")
             else:
                 self.status.setText("推理过慢 · 已丢弃")
         if self.last_stamp and now - self.last_stamp > MAX_AGE:

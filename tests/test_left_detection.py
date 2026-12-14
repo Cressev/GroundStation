@@ -98,7 +98,7 @@ def test_left_overlay_only_no_recording_or_measurement_changes(view, tmp_path, m
     monkeypatch.setattr('ui.detection_bar.DetectionWorker', lambda: DetectionWorker(lambda _: model))
     bar = view.detection
     assert not bar.enabled_box.isChecked() and bar.worker is None
-    assert bar.rate.currentData() == 15
+    assert bar.rate.currentData() == 30
     bar._select_path(tmp_path / "测试.onnx")
     view.show()
     bar.enabled_box.click()
@@ -151,6 +151,37 @@ def test_invalid_model_does_not_stop_preview(view, tmp_path):
     assert view.current_frame is image and not view.video_label.boxes
 
 
+def test_cuda_startup_failure_is_visible_and_cpu_continues(view, tmp_path, monkeypatch):
+    """无 CUDA 时仍能预览，明确标记 CPU，不伪报 GPU 帧率。"""
+    from stereo import detection
+    path = tmp_path / "test.onnx"
+    path.touch()
+
+    def fail(self, path):
+        raise RuntimeError("CUDA unavailable")
+
+    class CPU:
+        device = "CPU"
+
+        def __init__(self, path):
+            pass
+
+        def __call__(self, frame):
+            return []
+
+    monkeypatch.setattr(detection.CudaDetector, "__init__", fail)
+    monkeypatch.setattr(detection, "YoloDetector", CPU)
+    bar = view.detection
+    bar._select_path(path)
+    bar.enabled_box.click()
+    view._update_frame(np.zeros((20, 20, 3), np.uint8))
+    wait_until(lambda: bar.last_stamp)
+    assert bar.enabled_box.isChecked()
+    assert "CPU" in bar.status.text() and "CUDA unavailable" in bar.status.toolTip()
+    bar.enabled_box.click()
+    assert not bar.device and not bar.status.toolTip()
+
+
 @pytest.mark.skipif(not os.getenv('GS_DETECTION_VIDEO'), reason="可选：本机双目录像和检测模型")
 def test_native_replay(view):
     """定速投递 30 FPS 的左右目，测显示提交周期；不连接板端，不执行测距。"""
@@ -175,6 +206,10 @@ def test_native_replay(view):
         if mode != "off":
             bar._select_path(MODEL_DIR / (mode + ".onnx"))
             bar.enabled_box.setChecked(True)
+            wait_until(lambda: bar.device or not bar.enabled_box.isChecked(), 35)
+            print("device", bar.device, bar.status.toolTip())
+            if os.getenv("GS_REQUIRE_GPU"):
+                assert bar.device == "GPU", bar.status.toolTip()
         stamps, results, hits = [], set(), 0
         start = time.perf_counter()
         warmup = [start]
@@ -211,7 +246,8 @@ def test_native_replay(view):
 
 
 @pytest.mark.skipif(not os.getenv("GS_DETECTION_VIDEO"), reason="可选：本机测距与推理并行负载")
-def test_parallel_ranging_replay(view):
+@pytest.mark.parametrize("ranging", [False, True])
+def test_parallel_ranging_replay(view, ranging):
     """同一段视频走真实 JPEG、SGBM/WLS 和 Qt 定时器；单位映射只用于压测。"""
     import hashlib
     from stereo.calculation import StereoCalculator
@@ -232,6 +268,7 @@ def test_parallel_ranging_replay(view):
     digest = hashlib.sha256(params).hexdigest()
     view._local_model = StereoCalculator(params, digest)
     view.worker.set_model(view._local_model)
+    view.worker.invalidate(enabled=ranging)
     view.show()
     app.processEvents()
     view.page_scroll.ensureWidgetVisible(view.video_label)
@@ -241,6 +278,11 @@ def test_parallel_ranging_replay(view):
     view.single_frame_ready.connect(lambda _: stamps.append(time.perf_counter()))
     for enabled in (False, True):
         bar.enabled_box.setChecked(enabled)
+        if enabled:
+            wait_until(lambda: bar.device or not bar.enabled_box.isChecked(), 35)
+            print("device", bar.device, bar.status.toolTip())
+            if os.getenv("GS_REQUIRE_GPU"):
+                assert bar.device == "GPU", bar.status.toolTip()
         stamps.clear()
         results = set()
         start = time.perf_counter()
@@ -256,6 +298,6 @@ def test_parallel_ranging_replay(view):
                 prev = tick
             time.sleep(.001)
         measured = [t for t in stamps if t >= start+1]
-        assert measured and view.ranging_on and bool(results) == enabled
-        print("SGBM", enabled, "preview", len(measured)/6, "detection", len(results)/6,
+        assert measured and view.ranging_on == ranging and bool(results) == enabled
+        print("SGBM", ranging, "enabled", enabled, "preview", len(measured)/6, "detection", len(results)/6,
               "p95 ms", np.percentile(np.diff(measured)*1000, 95))

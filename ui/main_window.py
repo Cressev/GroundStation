@@ -228,7 +228,7 @@ class MainWindow(QMainWindow):
         right_panel = QWidget()
         self.right_panel = right_panel
         self._right_sidebar_collapsed = False
-        self._right_sidebar_expanded_width = 360 if self.variant == 'dual' else 280
+        self._sidebar_widths = None
         self._right_sidebar_rail_width = 28
         sidebar_layout = QHBoxLayout(right_panel)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
@@ -299,7 +299,11 @@ class MainWindow(QMainWindow):
         self.main_splitter.setCollapsible(2, False)
 
         # 右栏含28px收放轨道；双关节预留适中的完整内容宽度。
-        self.main_splitter.setSizes([360, 760, self._right_sidebar_expanded_width])
+        self.main_splitter.setSizes([360, 760, 360 if self.variant == 'dual' else 280])
+        self.main_splitter.setCollapsible(0, False)
+        self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
+        self._sidebar_sync = QTimer(self, singleShot=True, interval=200)
+        self._sidebar_sync.timeout.connect(lambda: self._settings.sync())
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
@@ -892,38 +896,69 @@ class MainWindow(QMainWindow):
         self._log_message("已删除连接档案")
 
     def _restore_splitter_sizes(self):
-        """恢复当前鱼体变体的侧栏宽度，无记录时使用宽松默认值。"""
-        total = max(self.main_splitter.width(), self.width() - 30, 900)
-        default_left, default_right = (420, 360) if self.variant == 'dual' else (360, 280)
-        raw = self._settings.value(f"layout/main_splitter/{self.variant}")
-        saved = []
-        if isinstance(raw, (list, tuple)):
-            saved = raw
-        elif isinstance(raw, str):
-            saved = raw.split(",")
+        """按鱼型读取首选宽度；旧版被压至最小值的布局只迁移一次。"""
+        key = f'layout/sidebar_widths/{self.variant}'
+        stored = self._settings.value(key)
+        legacy = stored is None
+        if legacy:
+            stored = self._settings.value(f'layout/main_splitter/{self.variant}')
+        default = (420, 360) if self.variant == 'dual' else (360, 280)
+        values = stored.split(',') if isinstance(stored, str) else stored
         try:
-            left = int(saved[0]) if len(saved) == 3 else default_left
-            right = int(saved[2]) if len(saved) == 3 else default_right
-        except (TypeError, ValueError):
-            left, right = default_left, default_right
-        revision_key = f"layout/right_sidebar_default_revision/{self.variant}"
-        migrated = False
-        if self.variant == 'dual' and str(self._settings.value(revision_key, '0')) != '2':
-            if len(saved) == 3 and any(abs(right-old) <= 4 for old in (280, 300)):
-                right = default_right
-                migrated = True
-            self._settings.setValue(revision_key, 2)
-        left = max(320, min(left, max(320, total - 640)))
-        right = max(170, min(right, max(170, total - left - 420)))
-        center = max(420, total - left - right)
-        if migrated:
-            self._settings.setValue(f"layout/main_splitter/{self.variant}", f"{left},{center},{right}")
+            if not isinstance(values, (list, tuple)) or len(values) != (3 if legacy else 2):
+                raise ValueError
+            left, right = int(values[0]), int(values[-1])
+            if not (170 <= left <= 16384 and 170 <= right <= 16384):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            left, right = default
+        if legacy:
+            if left == right == 170:
+                left, right = default
+            revision = self._settings.value(f'layout/right_sidebar_default_revision/{self.variant}', '0')
+            if self.variant == 'dual' and (right == 170 or
+                    (str(revision) != '2' and any(abs(right-old) <= 4 for old in (280, 300)))):
+                right = default[1]
+        self._sidebar_widths = [left, right]
         collapsed = str(self._settings.value(
-            f"layout/right_sidebar_collapsed/{self.variant}", 'false')).lower() == 'true'
-        self.set_right_sidebar_collapsed(False, persist=False)
-        self.main_splitter.setSizes([left, center, right])
-        self._right_sidebar_expanded_width = right
+            f'layout/right_sidebar_collapsed/{self.variant}', 'false')).lower() == 'true'
         self.set_right_sidebar_collapsed(collapsed, persist=False)
+        self._fit_sidebar_widths()
+        if legacy:
+            self._persist_sidebar_preferences()
+
+    def _fit_sidebar_widths(self):
+        """压缩只影响显示；最大化或换回大屏时恢复用户选择。"""
+        splitter = self.main_splitter
+        total = splitter.contentsRect().width() - 2 * splitter.handleWidth()
+        if total <= 0:
+            return
+        left, right = self._sidebar_widths
+        # 普通窗口优先给右栏留出内容、收起轨道和滚动条，用户主动拖窄的除外。
+        minimum = min(right, 300)
+        left = min(left, max(170, total - 320 - minimum))
+        right = (self._right_sidebar_rail_width if self._right_sidebar_collapsed
+                 else min(right, max(170, total - left - 320)))
+        splitter.setSizes([left, max(1, total - left - right), right])
+        self._applied_sidebar_sizes = splitter.sizes()
+
+    def resizeEvent(self, event):
+        """窗口缩放不是用户拖动分栏。"""
+        super().resizeEvent(event)
+        if getattr(self, '_sidebar_widths', None) and not self.isMinimized():
+            self._fit_sidebar_widths()
+
+    def _on_splitter_moved(self, position, index):
+        """只更新所拖动的一侧，不能把另一侧临时挤窄的值存下来。"""
+        if self._sidebar_widths is None or index not in (1, 2):
+            return
+        sizes = self.main_splitter.sizes()
+        if index == 1:
+            self._sidebar_widths[0] = sizes[0]
+        elif not self._right_sidebar_collapsed:
+            self._sidebar_widths[1] = sizes[2]
+        self._applied_sidebar_sizes = sizes
+        self._persist_sidebar_preferences(sync=False)
 
     def _toggle_right_sidebar(self):
         """只切换侧栏可见性，不改变连接、控制器或标签页状态。"""
@@ -934,44 +969,58 @@ class MainWindow(QMainWindow):
         collapsed = bool(collapsed)
         if collapsed == self._right_sidebar_collapsed:
             return
-        sizes = self.main_splitter.sizes()
-        total = sum(sizes)
+        if persist:
+            self._capture_sidebar_sizes()
         if collapsed:
-            self._right_sidebar_expanded_width = max(170, sizes[2])
-            right = self._right_sidebar_rail_width
             self.right_sidebar_content.hide()
             self.right_sidebar_scroll.hide()
-            self.right_panel.setFixedWidth(right)
+            self.right_panel.setFixedWidth(self._right_sidebar_rail_width)
         else:
             self.right_panel.setMaximumWidth(16777215)
             self.right_panel.setMinimumWidth(170)
             self.right_sidebar_content.show()
             self.right_sidebar_scroll.show()
-            right = max(170, min(self._right_sidebar_expanded_width,
-                                 max(170, total - sizes[0] - 320)))
         self._right_sidebar_collapsed = collapsed
         self.right_sidebar_toggle.setArrowType(Qt.LeftArrow if collapsed else Qt.RightArrow)
         label = '向左展开侧栏' if collapsed else '向右收起侧栏'
         self.right_sidebar_toggle.setToolTip(label)
         self.right_sidebar_toggle.setAccessibleName(label)
-        self.main_splitter.setSizes([sizes[0], max(1, total - sizes[0] - right), right])
+        if self._sidebar_widths:
+            self._fit_sidebar_widths()
         if persist:
-            self._save_splitter_sizes()
+            self._persist_sidebar_preferences()
+
+    def _capture_sidebar_sizes(self):
+        """兼容直接 setSizes 的布局操作，不读取尚未显示或临时缩放的窗口。"""
+        if not self._sidebar_widths or not self.isVisible() or self.isMinimized():
+            return
+        sizes = self.main_splitter.sizes()
+        applied = self._applied_sidebar_sizes
+        if sum(sizes) == sum(applied):
+            if sizes[0] != applied[0]:
+                self._sidebar_widths[0] = sizes[0]
+            if not self._right_sidebar_collapsed and sizes[2] != applied[2]:
+                self._sidebar_widths[1] = sizes[2]
+        self._applied_sidebar_sizes = sizes
 
     def _save_splitter_sizes(self):
-        """分变体保存布局；收起时保存原展开宽度，不用窄条覆盖它。"""
-        sizes = self.main_splitter.sizes()
-        if len(sizes) == 3:
-            if self._right_sidebar_collapsed:
-                sizes[2] = self._right_sidebar_expanded_width
-            else:
-                self._right_sidebar_expanded_width = sizes[2]
-            self._settings.setValue(
-                f"layout/main_splitter/{self.variant}",
-                ",".join(str(int(value)) for value in sizes))
-            self._settings.setValue(f"layout/right_sidebar_collapsed/{self.variant}",
-                                    self._right_sidebar_collapsed)
+        """关闭时同步最后一次拖动，即使防抖计时尚未到期。"""
+        self._capture_sidebar_sizes()
+        self._persist_sidebar_preferences()
+
+    def _persist_sidebar_preferences(self, sync=True):
+        """只保存左右展开宽度，中央画布使用剩余空间。"""
+        if not self._sidebar_widths:
+            return
+        self._settings.setValue(f'layout/sidebar_widths/{self.variant}',
+                                ','.join(map(str, self._sidebar_widths)))
+        self._settings.setValue(f'layout/right_sidebar_collapsed/{self.variant}',
+                                self._right_sidebar_collapsed)
+        if sync:
+            self._sidebar_sync.stop()
             self._settings.sync()
+        else:
+            self._sidebar_sync.start()
 
     def _sync_video_actions(self):
         """使视频菜单与双目页面的真实状态保持一致。"""
@@ -1199,9 +1248,11 @@ class MainWindow(QMainWindow):
         sizes = self.main_splitter.sizes()
         required = widget.minimumSizeHint().width() + 60
         total = sum(sizes)
-        right = self._right_sidebar_rail_width if self._right_sidebar_collapsed else max(220, sizes[2])
+        right = self._right_sidebar_rail_width if self._right_sidebar_collapsed else sizes[2]
         left = max(320, min(required, max(320, total - right - 420)))
         self.main_splitter.setSizes([left, max(320, total-left-right), right])
+        # 双列参数临时适配左栏，不将程序调整当作用户拖动。
+        self._applied_sidebar_sizes = self.main_splitter.sizes()
         self.axis_control_scroll.widget().layout().activate()
         position = self.depth_group.mapTo(self.axis_control_scroll.widget(), QPoint(0, 0))
         self.axis_control_scroll.verticalScrollBar().setValue(position.y())

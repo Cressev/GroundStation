@@ -24,4 +24,5 @@ def isolated_stereo_settings(monkeypatch, tmp_path):
             super().__init__(path, QSettings.IniFormat)
 
     monkeypatch.setattr('ui.stereo_camera_widget.QSettings', IsolatedSettings)
+    monkeypatch.setattr('ui.main_window.QSettings', IsolatedSettings)
     return path

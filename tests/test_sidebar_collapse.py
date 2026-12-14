@@ -3,7 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QSettings
 from PyQt5.QtTest import QTest
 from PyQt5.QtGui import QKeyEvent
 
@@ -161,3 +161,69 @@ def test_expanding_after_small_window_resize_is_bounded(windows):
     window.set_right_sidebar_collapsed(False)
     assert 170 <= window.main_splitter.sizes()[2] <= 300
     assert window.main_splitter.sizes()[1] >= 300
+
+
+def test_legacy_compressed_sidebar_recovers_on_wide_screen(windows):
+    make, settings, _ = windows
+    settings.setValue('layout/main_splitter/dual', '170,292,170')
+    settings.setValue('layout/right_sidebar_default_revision/dual', 2)
+    w = show_window(make)
+    assert w.main_splitter.sizes()[2] >= 350
+    assert w.right_sidebar_scroll.horizontalScrollBar().maximum() == 0
+    w.resize(1024, 680)
+    ensure_app().processEvents()
+    assert w.main_splitter.sizes()[2] >= 300
+    assert w.right_sidebar_scroll.horizontalScrollBar().maximum() == 0
+
+
+@pytest.mark.parametrize('variant', ['dual', 'single'])
+def test_drag_saves_before_close_and_survives_small_window(windows, variant):
+    make, settings, _ = windows
+    w = show_window(make, variant)
+    splitter = w.main_splitter
+    splitter.moveSplitter(385, 1)
+    splitter.moveSplitter(splitter.width() - splitter.handleWidth() - 397, 2)
+    expected = splitter.sizes()[::2]
+    assert expected == [385, 397]
+    disk = QSettings(settings.fileName(), QSettings.IniFormat)
+    assert disk.value(f'layout/sidebar_widths/{variant}') == '385,397'
+    w.resize(970, 690)
+    ensure_app().processEvents()
+    assert splitter.sizes()[1] >= 300
+    w.set_right_sidebar_collapsed(True)
+    w.close()
+    restored = make(variant)
+    restored.resize(970, 690)
+    restored.show()
+    ensure_app().processEvents()
+    assert restored._right_sidebar_collapsed
+    restored.set_right_sidebar_collapsed(False)
+    restored.resize(1600, 900)
+    ensure_app().processEvents()
+    assert restored.main_splitter.sizes()[::2] == expected
+    restored.resize(970, 690)
+    ensure_app().processEvents()
+    restored.close()
+    assert show_window(make, variant).main_splitter.sizes()[::2] == expected
+
+
+def test_new_narrow_preference_is_not_migrated(windows):
+    make, _, _ = windows
+    first = show_window(make)
+    splitter = first.main_splitter
+    splitter.moveSplitter(splitter.width() - splitter.handleWidth() - 170, 2)
+    first.close()
+    assert show_window(make).main_splitter.sizes()[2] == 170
+    assert show_window(make, 'single').main_splitter.sizes()[2] != 170
+
+
+def test_parallel_auto_fit_does_not_replace_dragged_widths(windows):
+    make, _, _ = windows
+    first = show_window(make)
+    splitter = first.main_splitter
+    splitter.moveSplitter(388, 1)
+    splitter.moveSplitter(splitter.width() - splitter.handleWidth() - 370, 2)
+    first.depth_controller_combo.setCurrentIndex(1)
+    ensure_app().processEvents()
+    first.close()
+    assert show_window(make).main_splitter.sizes()[::2] == [388, 370]

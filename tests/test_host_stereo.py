@@ -99,6 +99,59 @@ def test_latest_worker_discards_inflight_generation():
     worker.close()
 
 
+def test_preview_default_and_explicit_ranging_only():
+    """首次、切换、关相机、断开后都要实际检查后台匹配次数。"""
+    from unittest.mock import Mock
+    from test_ui_state_machine import ensure_app
+    from ui.stereo_camera_widget import StereoFishCameraWidget
+    ensure_app()
+    w = StereoFishCameraWidget()
+    w._result_timer.stop()
+    try:
+        assert not w._local_enabled and not w.worker.enabled
+        w._stream_state, w._camera_state = 'connected', 'on'
+        data = calibration()
+        digest = hashlib.sha256(data).hexdigest()
+        model = StereoCalculator(data, digest)
+        model.left = Mock(wraps=model.left)
+        model.right = Mock(wraps=model.right)
+        model.wls = Mock(wraps=model.wls)
+        w._source_descriptor = dict(width=512, height=48, sha256=digest)
+        w._install_calibration_model(model)
+        packet = cv2.imencode('.jpg', np.full((48, 512, 3), 80, np.uint8))[1].tobytes()
+
+        def deliver(i, expected):
+            w.worker.submit(dict(frame_id=i, calibration_sha256=digest), packet)
+            deadline = time.monotonic() + 3
+            while w._local_result is None or w._local_result['frame_id'] != i:
+                w._poll_local_result()
+                assert time.monotonic() < deadline, w.range_state_label.text()
+                time.sleep(.002)
+            assert w.ranging_on is expected and w.worker.enabled is expected
+            assert ('计算' in w.range_state_label.text()) is expected
+            assert (w._local_result['points'] is not None) is expected
+            assert w.current_frame is not None
+
+        for i in range(6):
+            if i:
+                w.range_btn.click()
+            deliver(i, bool(i % 2))
+            assert model.left.compute.call_count == model.right.compute.call_count == (i+1)//2
+            assert model.wls.filter.call_count == (i+1)//2
+        w._on_message('{"type":"camera","enabled":false}')
+        w._on_message('{"type":"camera","enabled":true}')
+        deliver(6, False)
+        w.range_btn.click()
+        w._install_calibration_model(model)
+        deliver(7, False)
+        w.range_btn.click()
+        w._reset_remote_state()
+        assert not w._local_enabled and not w.worker.enabled and not w.ranging_on
+        assert model.left.compute.call_count == 3
+    finally:
+        w.close()
+
+
 def test_widget_single_view_marker_save_and_no_board_depth(tmp_path):
     """Clicks use the shown snapshot, invalidate all coordinates, and save one eye."""
     from test_ui_state_machine import ensure_app
@@ -112,6 +165,7 @@ def test_widget_single_view_marker_save_and_no_board_depth(tmp_path):
     widget.set_fish_connection_available(True)
     widget._stream_state, widget._camera_state = 'connected', 'on'
     widget._local_model = object()
+    widget._toggle_ranging()
     result = dict(frame_id=7, image=np.full((480, 640, 3), 60, np.uint8),
                   disparity=np.full((480, 640), 10, np.float32),
                   points=np.ones((480, 640, 3), np.float32), scale=1.0, offset=0.0,
@@ -136,6 +190,11 @@ def test_widget_single_view_marker_save_and_no_board_depth(tmp_path):
     assert widget.x_label.text() == 'X: --'
     assert widget.y_label.text() == 'Y: --'
     widget._toggle_ranging()
+    assert widget._selected_point is None and widget._local_result is None
+    assert widget.distance_label.text().endswith('--')
+    assert widget.measure_point_label.text().endswith('--')
+    assert not np.any(widget.current_frame[:, :, 1] != widget.current_frame[:, :, 0])
+    assert '已关闭' in widget.range_state_label.text()
     assert not any(command.startswith(('RANGE_ON', 'SET_POINT')) for command in commands)
     widget._camera_state = 'turning_off'
     widget._clear_local_frames()
@@ -279,6 +338,8 @@ def test_canvas_resizing_keeps_click_mapping_and_source_snapshot_dimensions(tmp_
     widget = StereoFishCameraWidget()
     try:
         widget._stream_state, widget._camera_state = 'connected', 'on'
+        widget._local_model = object()
+        widget._toggle_ranging()
         widget._local_result = dict(frame_id=7, image=np.full((480, 640, 3), 90, np.uint8),
             disparity=np.full((480, 640), 10, np.float32), points=np.ones((480, 640, 3), np.float32),
             scale=1., offset=0., compute_ms=1., metadata={})

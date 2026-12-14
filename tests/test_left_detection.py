@@ -105,6 +105,8 @@ def test_left_overlay_only_no_recording_or_measurement_changes(view, tmp_path, m
     bar.enabled_box.click()
     view._record_frame = lambda a, b: recorded.append((a.copy(), b.copy()))
     view.single_frame_ready.connect(lambda f: enhanced.append(f.copy()))
+    view._local_model = object()
+    view._toggle_ranging()
     view._selected_point = (80, 80)
     view._local_result = dict(frame_id=1, image=np.zeros((240, 320, 3), np.uint8),
                               image_right=np.full((240, 320, 3), 255, np.uint8), disparity=None)
@@ -397,7 +399,8 @@ def test_parallel_ranging_replay(view, ranging):
     digest = hashlib.sha256(params).hexdigest()
     view._local_model = StereoCalculator(params, digest)
     view.worker.set_model(view._local_model)
-    view.worker.invalidate(enabled=ranging)
+    if ranging:
+        view._toggle_ranging()
     view.show()
     app.processEvents()
     view.page_scroll.ensureWidgetVisible(view.video_label)

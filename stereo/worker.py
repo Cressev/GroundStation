@@ -10,7 +10,7 @@ class StereoWorker:
         """Start an idle daemon without opening cameras or network connections."""
         self.condition = threading.Condition()
         self.model = None
-        self.enabled = True
+        self.enabled = False
         self.generation = 0
         self.pending = self.output = None
         self.closed = False

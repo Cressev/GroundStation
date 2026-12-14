@@ -321,7 +321,7 @@ class StereoFishCameraWidget(QWidget):
         self._selected_point = None
         self._relay_mode = False
         self._allow_board_recording = False
-        self._local_enabled = True
+        self._local_enabled = False
         self._fish_connection_available = False
         self._stream_state = "locked"
         self._camera_state = "unavailable"
@@ -374,7 +374,7 @@ class StereoFishCameraWidget(QWidget):
         content = QWidget()
         layout = QVBoxLayout(content)
 
-        title = QLabel("双目测距（点击左侧画面测距）")
+        title = QLabel("双目预览与测距")
         title.setAlignment(Qt.AlignCenter)
         title.setWordWrap(True)
         title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -474,7 +474,7 @@ class StereoFishCameraWidget(QWidget):
         action_layout.addLayout(recording_row)
         control_layout.addWidget(self.action_bar)
 
-        self.mode_label = QLabel("模式: 电脑测距 · 左右目并排显示")
+        self.mode_label = QLabel("模式: 双目预览")
         self.mode_label.setWordWrap(True)
         self.mode_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         control_layout.addWidget(self.mode_label)
@@ -520,13 +520,13 @@ class StereoFishCameraWidget(QWidget):
         range_group = QGroupBox("测距")
         range_layout = QVBoxLayout(range_group)
         range_controls = QHBoxLayout()
-        self.range_btn = QPushButton("暂停本地测距")
+        self.range_btn = QPushButton("开启本地测距")
         self.range_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.range_btn.setEnabled(False)
         self.range_btn.setToolTip(
             "只切换电脑端SGBM/WLS；不会启动Pico测距")
         self.range_btn.clicked.connect(self._toggle_ranging)
-        self.range_state_label = QLabel("测距状态: 关")
+        self.range_state_label = QLabel("本地测距: 已关闭")
         self.range_state_label.setWordWrap(True)
         self.range_state_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         range_controls.addWidget(self.range_btn)
@@ -559,7 +559,7 @@ class StereoFishCameraWidget(QWidget):
         range_layout.addWidget(self.calibration_status_label)
         layout.addWidget(range_group)
 
-        video_group = QGroupBox("双目实时画面（点击左目测距）")
+        video_group = QGroupBox("双目实时画面")
         video_layout = QVBoxLayout(video_group)
         canvas_controls = QHBoxLayout()
         canvas_controls.addWidget(QLabel('画布高度'))
@@ -585,7 +585,6 @@ class StereoFishCameraWidget(QWidget):
         self.video_label.setMinimumWidth(160)
         self.video_label.setFixedHeight(DEFAULT_VIDEO_CANVAS_HEIGHT)
         self.video_height_input.valueChanged.connect(self._set_video_canvas_height)
-        self.video_label.setCursor(Qt.CrossCursor)
         video_style = """
             QLabel {
                 border: 2px solid #ccc;
@@ -768,8 +767,7 @@ class StereoFishCameraWidget(QWidget):
         self.resolution_combo.clear()
         self._refresh_fps_choices()
         self.resolution_hint.setText('连接视频后读取相机可用档位；关闭摄像头后可切换。')
-        self._local_enabled = True
-        self._clear_measurement()
+        self._set_local_ranging(False)
         self._refresh_calibration_label(self._calibration_restore_error or
             ('等待连接同步双目' if self._calibration_path else '等待板端参数'),
             error=bool(self._calibration_restore_error))
@@ -810,7 +808,8 @@ class StereoFishCameraWidget(QWidget):
         self.snapshot_btn.setEnabled(stream_connected and camera_on and self.current_frame is not None)
         self.range_btn.setEnabled(
             stream_connected and camera_on and self._local_model is not None)
-        self.range_btn.setText("暂停本地测距" if self._local_enabled else "恢复本地测距")
+        self.range_btn.setText("关闭本地测距" if self._local_enabled else "开启本地测距")
+        self.video_label.setCursor(Qt.CrossCursor if self._local_enabled else Qt.ArrowCursor)
         self.load_npz_btn.setEnabled(not self.recording and self._resolution_pending is None)
         self.record_name_input.setEnabled(not self.recording and not self._record_finalizing)
         self.record_mode.setEnabled(not self.recording and not self._record_finalizing)
@@ -1314,17 +1313,38 @@ class StereoFishCameraWidget(QWidget):
             existing = self.record_stats_label.toolTip()
             self.record_stats_label.setToolTip(existing+'\n录制失败: '+str(exc))
 
+    def _set_local_ranging(self, enabled):
+        """切换深度计算时废弃在途结果；预览和录像保持运行。"""
+        self._local_enabled = enabled
+        self.worker.invalidate(enabled=enabled)
+        self.ranging_on = False
+        self._selected_point = None
+        self._clear_measurement()
+        self.range_state_label.setText('本地测距: 等待新帧' if enabled else '本地测距: 已关闭')
+        self._refresh_preview_mode()
+
+    def _refresh_preview_mode(self):
+        """NPZ 用于预览校正，不代表已经启用深度匹配。"""
+        if self._local_enabled:
+            mode = '电脑测距 · SGBM/WLS · 点击左目测距'
+        elif self._local_model is not None:
+            mode = '双目预览 · 左目校正 · 右目原图'
+        elif self._relay_mode:
+            mode = '双目预览 · 原始左右目'
+        else:
+            mode = '仅预览'
+        self.mode_label.setText('模式: ' + mode)
+
     def _toggle_ranging(self):
         """仅切换本地算法；不发送RANGE_ON或任何板端测距命令。"""
         if self._stream_state != "connected" or self._camera_state != "on" or self._local_model is None:
             return
-        self._local_enabled = not self._local_enabled
+        self._set_local_ranging(not self._local_enabled)
         self.detection.reset_source()
-        self.ranging_on = self._local_enabled
-        self.worker.invalidate(enabled=self._local_enabled)
+        if not self._local_enabled:
+            # 直接重绘无标记的缓存帧，网络停顿时也不残留十字，不重复录制。
+            self._render_local_result(record=False)
         self._local_result = None
-        self._clear_measurement()
-        self.range_state_label.setText('本地测距: 等待新帧' if self._local_enabled else '本地测距: 已暂停')
         self._apply_ui_state()
 
     def _toggle_camera(self):
@@ -1399,9 +1419,9 @@ class StereoFishCameraWidget(QWidget):
 
     def _on_video_click(self, event):
         """反算真实单目显示矩形，用当前帧点云读数并立即显示测点。"""
-        if event.button() != Qt.LeftButton or self._local_result is None:
+        if not self._local_enabled or event.button() != Qt.LeftButton or self._local_result is None:
             return
-        if not self._local_enabled or self._local_result.get('disparity') is None:
+        if self._local_result.get('disparity') is None:
             self.status_label.setText('提示: 请开启本地测距并等待新帧')
             return
         height, width = self._local_result['image'].shape[:2]
@@ -1456,7 +1476,7 @@ class StereoFishCameraWidget(QWidget):
                 self._set_video_placeholder("摄像头已关闭\n点击'开启摄像头'恢复画面")
             self._apply_ui_state()
         elif msg_type == "point_set":
-            self.measure_point_label.setText(f"测点: ({info.get('u')},{info.get('v')})")
+            return  # 仅使用本机选点，忽略旧服务的回执。
         elif msg_type == "recording":
             # 板上录制状态回报（REC_STOP 后带文件名）
             info_file = info.get("file", "")
@@ -1501,9 +1521,7 @@ class StereoFishCameraWidget(QWidget):
                 self._clear_local_frames()
                 self._set_video_placeholder(
                     "摄像头处于关闭状态\n点击'开启摄像头'按钮开始回传")
-            self.mode_label.setText(('模式: Pico只传双目 · 电脑SGBM/WLS · 显示左右校正图'
-                if self._local_model else '模式: 仅预览原始左右目 · 未启用测距')
-                if self._relay_mode else '旧视频服务: 仅预览，不启动板端测距')
+            self._refresh_preview_mode()
             if not self._relay_mode:
                 self.range_state_label.setText('本地测距: 旧服务未提供同步双目和标定')
             self._apply_ui_state()
@@ -1601,7 +1619,6 @@ class StereoFishCameraWidget(QWidget):
                 "locked" if not self._fish_connection_available
                 else "error" if failed else "disconnected")
             self._reset_remote_state()
-            self.range_state_label.setText("测距状态: 关")
             self.status_label.setText(
                 f"连接状态: {'连接失败' if failed else '未连接'}")
             self.camera_state_label.setText("摄像头: 未连接")
@@ -1665,17 +1682,10 @@ class StereoFishCameraWidget(QWidget):
     def _clear_local_frames(self):
         """Invalidate camera-off results, including a calculation already in flight."""
         self.detection.reset_source()
-        self.worker.invalidate()
+        self._set_local_ranging(False)
         self._local_result = None
-        self.ranging_on = False
         self._stream_seen = False
         self.current_frame = None
-        self._clear_measurement()
-        self.range_state_label.setText('本地测距: 摄像头已关闭' if self._camera_state == 'off'
-                                       else '本地测距: 等待有效新帧')
-        if self._relay_mode:
-            self.mode_label.setText('模式: Pico只传双目 · 电脑SGBM/WLS · 显示左右校正图'
-                if self._local_model else '模式: 仅预览原始左右目 · 未启用测距')
         if self.recording:
             self._stop_recording(prompt_for_path=False)
 
@@ -1727,12 +1737,10 @@ class StereoFishCameraWidget(QWidget):
     def _install_calibration_model(self, model):
         """Discard every previous-frame result before committing a different model."""
         self._clear_local_frames()
-        self._selected_point = None
-        self.ranging_on = False
         self._local_model = model
         preview = StereoPreview(self._source_descriptor) if model is None and self._source_descriptor else None
         self.worker.set_model(model if model is not None else preview)
-        self.worker.invalidate(enabled=self._local_enabled)
+        self._refresh_preview_mode()
         self._set_video_placeholder('标定已切换，等待当前参数的新帧…' if model else '无匹配标定：仅预览原始左右目，不能测距')
         if model is None:
             self.range_state_label.setText('本地测距: 未启用，请加载匹配分辨率的NPZ')
@@ -1754,8 +1762,7 @@ class StereoFishCameraWidget(QWidget):
                                      source_sha256=self._source_descriptor['sha256'])
             self._check_calibration_size(model)
             self._install_calibration_model(model)
-            self._refresh_calibration_label('就绪，开启相机并点击画面测距')
-            self.range_state_label.setText('本地测距: 参数已加载，等待新帧')
+            self._refresh_calibration_label('标定就绪，测距需手动开启')
         except Exception as exc:
             self._install_calibration_model(None)
             self._refresh_calibration_label('参数不可用: '+str(exc), error=True)
@@ -1887,15 +1894,22 @@ class StereoFishCameraWidget(QWidget):
         if 'error' in result:
             self._clear_local_frames()
             self._set_video_placeholder('本地处理错误，等待有效新帧\n'+result['error'])
-            self.range_state_label.setText('本地测距错误: '+result['error'])
+            self.range_state_label.setText('本地测距: 已关闭 · 图像处理错误')
+            self._apply_ui_state()
             return
         if self._local_result is None and not self._calibration_notice_error and not result.get('uncalibrated'):
             self._refresh_calibration_label('本地NPZ已生效' if self._chosen_calibration else '板端NPZ已生效')
         self._local_result = result
-        self.ranging_on = result['disparity'] is not None
-        self.range_state_label.setText('仅预览原始左右目：NPZ与当前采集不匹配或尚未加载，不能测距'
-            if result.get('uncalibrated') else
-            f"本地测距: {'开' if self.ranging_on else '暂停'} · 帧{result['frame_id']} · 计算{result['compute_ms']:.1f}ms")
+        self.ranging_on = self._local_enabled and result['disparity'] is not None
+        if result.get('uncalibrated'):
+            status = '仅预览原始左右目：NPZ与当前采集不匹配或尚未加载，不能测距'
+        elif self.ranging_on:
+            status = f"本地测距: 已开启 · 帧{result['frame_id']} · 计算{result['compute_ms']:.1f}ms"
+        elif self._local_enabled:
+            status = '本地测距: 等待新帧'
+        else:
+            status = '本地测距: 已关闭'
+        self.range_state_label.setText(status)
         self._render_local_result(record=True)
 
     def _render_local_result(self, record=False):
@@ -1907,7 +1921,7 @@ class StereoFishCameraWidget(QWidget):
         right = result.get('image_right')
         right_view = cv2.LUT(right, FAST_PREVIEW_LUT) if right is not None else None
         detection_frame = image
-        if self._selected_point is not None:
+        if self._local_enabled and self._selected_point is not None:
             if record and self.detection.enabled_box.isChecked():
                 image = image.copy()
             x, y = self._selected_point

@@ -1,0 +1,261 @@
+"""离线识别回归。可指定本地双目录像及 ONNX 进行真实推理、预览流畅度对照。"""
+
+import os
+from pathlib import Path
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+from PyQt5.QtCore import Qt
+
+from stereo.detection import decode, DetectionWorker, MAX_AGE
+from test_ui_state_machine import ensure_app
+from ui.stereo_camera_widget import StereoFishCameraWidget
+
+
+def wait_until(condition, timeout=2):
+    app = ensure_app()
+    end = time.perf_counter() + timeout
+    while not condition():
+        assert time.perf_counter() < end
+        app.processEvents()
+        time.sleep(.005)
+
+
+@pytest.fixture
+def view():
+    ensure_app()
+    widget = StereoFishCameraWidget()
+    widget.setAttribute(Qt.WA_ShowWithoutActivating)
+    widget._stream_state, widget._camera_state = 'connected', 'on'
+    widget._fish_connection_available = True
+    widget.resize(900, 720)
+    yield widget
+    widget.close()
+
+
+def test_decode_labels_padding_and_per_class_nms():
+    pred = np.zeros((1, 6, 20), np.float32)
+    pred[0, :4, :3] = np.array([[320, 320, 320, 240]]).T
+    pred[0, 4, :2] = [.95, .9]
+    pred[0, 5, 2] = .85
+    boxes = decode(pred, {0: "海星", 1: "自训类别"}, 0, 80, 640, 480)
+    assert [b[4] for b in boxes] == ["海星", "自训类别"]
+    assert boxes[0][:4] == pytest.approx([.25, .25, .5, .5])
+    with pytest.raises(ValueError):
+        decode(pred, {0: "鱼"}, 0, 80, 640, 480)
+    with pytest.raises(ValueError):
+        decode(pred.transpose(0, 2, 1), {}, 0, 80, 640, 480)
+
+
+def test_worker_keeps_latest_and_rejects_stale_generation():
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def factory(path):
+        def run(frame):
+            calls.append((path, frame))
+            started.set()
+            release.wait(2)
+            return [frame]
+        return run
+
+    worker = DetectionWorker(factory)
+    try:
+        worker.configure("a")
+        worker.submit(1, 30)
+        assert started.wait(2)
+        for i in range(2, 100):
+            worker.submit(i, 30)
+        release.set()
+        wait_until(lambda: len(calls) == 2)
+        assert calls == [("a", 1), ("a", 99)]
+        release.clear()
+        started.clear()
+        worker.submit(100, 30)
+        assert started.wait(2)
+        worker.configure("b")
+        release.set()
+        worker.submit(101, 30)
+        wait_until(lambda: len(calls) == 4)
+        wait_until(lambda: (worker.take_latest() or {}).get("boxes") == [101])
+        assert calls[-1] == ("b", 101)
+    finally:
+        release.set()
+        worker.close()
+        worker.thread.join(2)
+        assert not worker.thread.is_alive()
+
+
+def test_left_overlay_only_no_recording_or_measurement_changes(view, tmp_path, monkeypatch):
+    seen, recorded, enhanced = [], [], []
+    def model(frame):
+        seen.append(frame.copy())
+        return [(.1, .2, .4, .5, '测试鱼', .9)]
+
+    monkeypatch.setattr('ui.detection_bar.DetectionWorker', lambda: DetectionWorker(lambda _: model))
+    bar = view.detection
+    assert not bar.enabled_box.isChecked() and bar.worker is None
+    assert bar.rate.currentData() == 15
+    bar._select_path(tmp_path / "测试.onnx")
+    view.show()
+    bar.enabled_box.click()
+    view._record_frame = lambda a, b: recorded.append((a.copy(), b.copy()))
+    view.single_frame_ready.connect(lambda f: enhanced.append(f.copy()))
+    view._selected_point = (80, 80)
+    view._local_result = dict(frame_id=1, image=np.zeros((240, 320, 3), np.uint8),
+                              image_right=np.full((240, 320, 3), 255, np.uint8), disparity=None)
+    view._render_local_result(record=True)
+    wait_until(lambda: view.video_label.boxes)
+    assert len(seen) == 1 and not seen[0].any()
+    assert not view.video_label_right.boxes
+    assert np.array_equal(recorded[0][0], view.current_frame)
+    assert np.array_equal(enhanced[0], view.current_frame)
+    assert (recorded[0][1] == 255).all()
+    assert view.current_frame.any()  # 只有原有的测距标记
+    saved = view.save_snapshot(str(tmp_path / 'image.png'))
+    assert np.array_equal(cv2.imdecode(np.fromfile(saved, np.uint8), 1), view.current_frame)
+    with_boxes = view.video_label.grab().toImage()
+    bar.enabled_box.click()
+    assert not view.video_label.boxes
+    assert view.video_label.grab().toImage() != with_boxes
+    bar.enabled_box.click()
+    view._render_local_result(record=True)
+    wait_until(lambda: view.video_label.boxes)
+    bar._select_path(tmp_path / '新权重.onnx')
+    assert not view.video_label.boxes
+    view._render_local_result(record=True)
+    wait_until(lambda: view.video_label.boxes)
+    view._clear_local_frames()
+    assert not view.video_label.boxes
+    view._reset_remote_state()
+    assert not bar.enabled_box.isChecked()
+    second = StereoFishCameraWidget()
+    try:
+        assert second.detection.models.currentData() == str(tmp_path / '新权重.onnx')
+        assert not second.detection.enabled_box.isChecked()
+    finally:
+        second.close()
+
+
+def test_invalid_model_does_not_stop_preview(view, tmp_path):
+    bar = view.detection
+    bar._select_path(tmp_path / 'missing.onnx')
+    bar.enabled_box.click()
+    wait_until(lambda: not bar.enabled_box.isChecked())
+    assert "失败" in bar.status.text() and bar.status.toolTip()
+    image = np.zeros((20, 20, 3), np.uint8)
+    view._update_frame(image)
+    assert view.current_frame is image and not view.video_label.boxes
+
+
+@pytest.mark.skipif(not os.getenv('GS_DETECTION_VIDEO'), reason="可选：本机双目录像和检测模型")
+def test_native_replay(view):
+    """定速投递 30 FPS 的左右目，测显示提交周期；不连接板端，不执行测距。"""
+    from stereo.detection import MODEL_DIR
+    app = ensure_app()
+    cap = cv2.VideoCapture(os.environ["GS_DETECTION_VIDEO"])
+    frames = []
+    for i in range(20):
+        ok, pair = cap.read()
+        if not ok:
+            break
+        a, b = np.hsplit(pair, 2)
+        frames.append(dict(frame_id=i, image=a, image_right=b, disparity=None))
+    cap.release()
+    assert frames
+    bar = view.detection
+    view.show()
+    app.processEvents()
+    view.page_scroll.ensureWidgetVisible(view.video_label)
+    for mode in ("off", "Brackish-v8n", "Brackish-v8s"):
+        bar.enabled_box.setChecked(False)
+        if mode != "off":
+            bar._select_path(MODEL_DIR / (mode + ".onnx"))
+            bar.enabled_box.setChecked(True)
+        stamps, results, hits = [], set(), 0
+        start = time.perf_counter()
+        warmup = [start]
+        prev = -1
+        while time.perf_counter() - start < 7:
+            app.processEvents()
+            now = time.perf_counter()
+            if bar.last_stamp and bar.last_stamp >= start + 1:
+                results.add(bar.last_stamp)
+            tick = int((now-start)*30)
+            if tick == prev:
+                time.sleep(.001)
+                continue
+            prev = tick
+            view._local_result = frames[tick % len(frames)]
+            view._render_local_result(record=True)
+            if tick < 30:
+                warmup.append(time.perf_counter())
+            elif tick < 210:
+                stamps.append(time.perf_counter())
+                if view.video_label.boxes:
+                    hits += 1
+        assert not view.video_label_right.boxes
+        intervals = np.diff(stamps)*1000
+        print(mode, "preview", len(stamps)/6, "detection", len(results)/6,
+              "p95/max ms", np.percentile(intervals, 95), max(intervals), "hits", hits,
+              "warmup max ms", max(np.diff(warmup))*1000)
+        if mode != "off":
+            assert results and hits, bar.status.toolTip()
+            if os.getenv("GS_DETECTION_OUTPUT") and view.video_label.boxes:
+                path = Path(os.environ["GS_DETECTION_OUTPUT"]) / (mode + "-end.png")
+                assert view.grab().save(str(path))
+            wait_until(lambda: not view.video_label.boxes, MAX_AGE+1)
+
+
+@pytest.mark.skipif(not os.getenv("GS_DETECTION_VIDEO"), reason="可选：本机测距与推理并行负载")
+def test_parallel_ranging_replay(view):
+    """同一段视频走真实 JPEG、SGBM/WLS 和 Qt 定时器；单位映射只用于压测。"""
+    import hashlib
+    from stereo.calculation import StereoCalculator
+    from stereo.detection import MODEL_DIR
+    from test_npz_selection import npz_bytes
+
+    app = ensure_app()
+    cap = cv2.VideoCapture(os.environ["GS_DETECTION_VIDEO"])
+    packets = []
+    for _ in range(20):
+        ok, pair = cap.read()
+        if not ok:
+            break
+        packets.append(cv2.imencode(".jpg", pair)[1].tobytes())
+    cap.release()
+    assert packets
+    params = npz_bytes(640, 480)
+    digest = hashlib.sha256(params).hexdigest()
+    view._local_model = StereoCalculator(params, digest)
+    view.worker.set_model(view._local_model)
+    view.show()
+    app.processEvents()
+    view.page_scroll.ensureWidgetVisible(view.video_label)
+    bar = view.detection
+    bar._select_path(MODEL_DIR / "Brackish-v8n.onnx")
+    stamps = []
+    view.single_frame_ready.connect(lambda _: stamps.append(time.perf_counter()))
+    for enabled in (False, True):
+        bar.enabled_box.setChecked(enabled)
+        stamps.clear()
+        results = set()
+        start = time.perf_counter()
+        prev = -1
+        while time.perf_counter() - start < 7:
+            app.processEvents()
+            if bar.last_stamp and bar.last_stamp >= start+1:
+                results.add(bar.last_stamp)
+            tick = int((time.perf_counter()-start)*30)
+            if tick != prev:
+                view.worker.submit(dict(frame_id=tick, calibration_sha256=digest),
+                                   packets[tick % len(packets)])
+                prev = tick
+            time.sleep(.001)
+        measured = [t for t in stamps if t >= start+1]
+        assert measured and view.ranging_on and bool(results) == enabled
+        print("SGBM", enabled, "preview", len(measured)/6, "detection", len(results)/6,
+              "p95 ms", np.percentile(np.diff(measured)*1000, 95))

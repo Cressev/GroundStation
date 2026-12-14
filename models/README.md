@@ -1,19 +1,24 @@
 # 神经网络模型目录
 
-本目录存放地面站图像增强的本地模型产物。权重体积较大，不提交 Git；源码通过
+本目录存放地面站目标识别和图像增强的本地模型产物。权重体积较大，不提交 Git；图像增强源码通过
 `GROUNDSTATION_BASELINE_ROOT` 指向外部 `baseline` 目录。
 
 当前路径约定：
 
 | 路径 | 内容 | 生成方式 |
 |---|---|---|
+| `detection/*.onnx` | 左目 YOLO 检测权重；重开页面时扫描，也可点“选权重…”从其他目录加载 | YOLOv8/11 Detect 导出单输入、单输出、FP32、不含 NMS 的 ONNX |
 | `ucolor/ucolor_256.onnx.zip` | Ucolor 256×256、RGB+GDCP 双输入 ONNX 外部张量压缩包 | 运行 `ref/convert_ucolor_to_onnx.py` |
 | `ucolor/runtime/` | 解压后的 `__MODEL_PROTO.onnx` 和外部张量文件，供 ONNX Runtime 加载 | 解压上述 zip |
 
 ## 当前模型校验值
 
+左目检测的本机示例源自已有的 Brackish 水下六类模型（DetectionBench）。本机文件名和校验值如下，其他电脑可选自己的模型，不要求同名。权重来源、训练数据和许可证与地面站代码独立。
+
 | 模型文件 | 字节数 | SHA256 |
 |---|---:|---|
+| `detection/Brackish-v8n.onnx` | 12,242,561 | `743E8036A7CD40B18C47A3BB9637E6D4E3F6BBE60D67C525E2E3211392370B9B` |
+| `detection/Brackish-v8s.onnx` | 44,727,003 | `2EB0665D5B368CAC74EB4FC0C56CE67A14269E7699737A45884DDB86135C2A88` |
 | `UIEC2Net.pth` | 2,145,026 | `C839F9980F3AD99BB397B945DF6F748C0FB64C05D157D3CA853B2524BFF05AFE` |
 | `generator_795.pth` | 126,569,949 | `C595C2AA49CD9623D02379B3990AD955C46D65DD3095B2B1C5612744981D8FAE` |
 | `ucolor_256.onnx.zip` | 595,704,322 | `5B601D3835094C969DFA22C3D3719F27BB1C56B959ECE1E514DD1BD237A604D1` |

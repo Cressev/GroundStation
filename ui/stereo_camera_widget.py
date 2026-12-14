@@ -5,7 +5,7 @@
 Stereo Fish Onboard Camera Widget
 
 接收同帧双目JPEG与绑定标定，电脑后台执行SGBM/WLS，左右目并排显示。
-测距点击只作用于左目画面，不发送板端测距命令；截图/视频只保存左目。
+测距点击与可选识别只作用于左目；截图保存左目，录像保留原布局，均不写入识别框。
 旧单目流仍可预览，但没有双目和标定时禁止测距。
 """
 
@@ -28,8 +28,8 @@ import queue
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QGroupBox, QMessageBox, QGridLayout,
                              QFileDialog, QSizePolicy, QScrollArea, QFrame, QLineEdit, QComboBox)
-from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt, pyqtSlot, QSettings
-from PyQt5.QtGui import QImage, QPixmap, QFont
+from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt, pyqtSlot, QSettings, QRectF
+from PyQt5.QtGui import QImage, QPixmap, QFont, QPainter, QPen, QColor
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (DUAL_FISH_CONFIG, STEREO_PREVIEW_LAYOUT,
@@ -42,6 +42,7 @@ from stereo.worker import StereoWorker
 from stereo.recording import RealtimeVideoWriter, TimestampedJpegWriter, convert_to_h264
 from ui.numeric_inputs import NoWheelSpinBox, NoWheelComboBox
 from ui.save_paths import default_export_path, validate_label
+from ui.detection_bar import DetectionBar
 
 # 画布布局常量（与 pico_stereo.stereo_lib 保持一致）
 CANVAS_W, CANVAS_H = 1280, 960
@@ -75,6 +76,7 @@ class SingleViewLabel(QLabel):
         """Retain a detached image rather than a NumPy-backed temporary buffer."""
         super().__init__()
         self._image = None
+        self.boxes = []
         self.setAlignment(Qt.AlignCenter)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
 
@@ -101,6 +103,37 @@ class SingleViewLabel(QLabel):
         width = pixmap.width()/pixmap.devicePixelRatio()
         height = pixmap.height()/pixmap.devicePixelRatio()
         return area.x()+(area.width()-width)//2, area.y()+(area.height()-height)//2, width, height
+
+    def set_boxes(self, boxes):
+        """更新独立绘制层，不改测距、录像或截图持有的像素。"""
+        if boxes or self.boxes:
+            self.boxes = boxes
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.boxes or self._image is None:
+            return
+        left, top, width, height = self.image_rectangle()
+        painter = QPainter(self)
+        painter.setClipRect(QRectF(left, top, width, height))
+        font = painter.font()
+        font.setPixelSize(12)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        color = QColor("#4fffc2")
+        try:
+            for x, y, w, h, name, score in self.boxes:
+                x, y = left + x*width, top + y*height
+                painter.setPen(QPen(color, 2))
+                painter.drawRect(QRectF(x, y, w*width, h*height))
+                text = metrics.elidedText(f"{name} {score:.0%}", Qt.ElideMiddle, int(width)-6)
+                tw, th = metrics.horizontalAdvance(text)+6, metrics.height()+2
+                rect = QRectF(min(x, left+width-tw), max(top, y-th), tw, th)
+                painter.fillRect(rect, QColor(0, 43, 39, 215))
+                painter.drawText(rect, Qt.AlignCenter, text)
+        finally:
+            painter.end()
 
     def setText(self, text):
         """Do not resurrect an old pixmap when a camera-off label is resized."""
@@ -545,6 +578,8 @@ class StereoFishCameraWidget(QWidget):
         canvas_controls.addStretch()
         video_layout.addLayout(canvas_controls)
         self.video_label = SingleViewLabel()
+        self.detection = DetectionBar(self._calibration_settings, self.video_label)
+        video_layout.addWidget(self.detection)
         self.video_label.setAlignment(Qt.AlignCenter)
         # 竖向图按高度缩放，增大画布而不拉伸或裁剪；整页可滚动。
         self.video_label.setMinimumWidth(160)
@@ -709,6 +744,7 @@ class StereoFishCameraWidget(QWidget):
 
     def _reset_remote_state(self):
         """清除上一次连接的板端状态，避免重连期间误用旧值。"""
+        self.detection.enabled_box.setChecked(False)
         self._camera_request_id += 1
         self.camera_on = False
         self.ranging_on = False
@@ -1283,6 +1319,7 @@ class StereoFishCameraWidget(QWidget):
         if self._stream_state != "connected" or self._camera_state != "on" or self._local_model is None:
             return
         self._local_enabled = not self._local_enabled
+        self.detection.reset_source()
         self.ranging_on = self._local_enabled
         self.worker.invalidate(enabled=self._local_enabled)
         self._local_result = None
@@ -1448,6 +1485,8 @@ class StereoFishCameraWidget(QWidget):
             self._camera_request_id += 1
             self.camera_on = enabled
             self._camera_state = "on" if enabled else "off"
+            if self._source_epoch != info.get('camera_epoch'):
+                self.detection.reset_source()
             self._source_epoch = info.get('camera_epoch')
             self._update_resolution_state(info)
             self.camera_state_label.setText(
@@ -1498,8 +1537,8 @@ class StereoFishCameraWidget(QWidget):
         self.mode_label.setText(f"电脑测距 · {source} · 有效点: {info.get('valid_count', info.get('valid', 0))}")
 
     @pyqtSlot(np.ndarray)
-    def _update_frame(self, frame, right_frame=None):
-        """刷新左右两目画面并统计帧率；录制与增强页仍只取左目。"""
+    def _update_frame(self, frame, right_frame=None, detection_frame=None):
+        """刷新左右两目；只给可选后台识别提交不含测距标记的左目。"""
         try:
             if self._stream_state != 'connected' or self._camera_state in ('turning_off', 'off', 'unavailable'):
                 return
@@ -1530,6 +1569,7 @@ class StereoFishCameraWidget(QWidget):
                 self.video_label_right.set_frame(right_frame)
             self.single_frame_ready.emit(frame)
             self._record_frame(frame, right_frame)
+            self.detection.submit(frame if detection_frame is None else detection_frame)
             if first_frame:
                 self._apply_ui_state()
         except Exception as exc:
@@ -1594,6 +1634,7 @@ class StereoFishCameraWidget(QWidget):
     def shutdown(self):
         """Stop this widget's network/worker resources without starting any control."""
         self._result_timer.stop()
+        self.detection.shutdown()
         self._disconnect(prompt_for_recording=False)
         self.worker.close()
         try:
@@ -1623,6 +1664,7 @@ class StereoFishCameraWidget(QWidget):
 
     def _clear_local_frames(self):
         """Invalidate camera-off results, including a calculation already in flight."""
+        self.detection.reset_source()
         self.worker.invalidate()
         self._local_result = None
         self.ranging_on = False
@@ -1864,7 +1906,10 @@ class StereoFishCameraWidget(QWidget):
         image = cv2.LUT(result['image'], FAST_PREVIEW_LUT)
         right = result.get('image_right')
         right_view = cv2.LUT(right, FAST_PREVIEW_LUT) if right is not None else None
+        detection_frame = image
         if self._selected_point is not None:
+            if record and self.detection.enabled_box.isChecked():
+                image = image.copy()
             x, y = self._selected_point
             value = None
             if result['disparity'] is not None:
@@ -1879,7 +1924,7 @@ class StereoFishCameraWidget(QWidget):
             text = f"D={value['D']:.2f}cm" if value else 'invalid depth'
             cv2.putText(image, text, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, .6, color, 2)
         if record:
-            self._update_frame(image, right_view)
+            self._update_frame(image, right_view, detection_frame)
         else:
             self.current_frame = image
             self.video_label.set_frame(image)

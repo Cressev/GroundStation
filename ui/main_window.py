@@ -36,6 +36,7 @@ from ui.depth_panel import DepthPanel
 from ui.connection_store import ConnectionStore
 from ui.heartbeat_light import HeartbeatLight
 from ui.numeric_inputs import NoWheelComboBox
+from ui.restart import RestartMenu
 from controllers.base import KeyboardController
 from controllers.autonomous import AutonomousController
 from controllers.depth import DepthController
@@ -490,7 +491,11 @@ class MainWindow(QMainWindow):
         connection_layout.addLayout(ip_layout, 2, 1)
         connection_layout.addWidget(QLabel("状态:"), 3, 0)
         connection_layout.addWidget(self.connection_status_label, 3, 1)
-        connection_layout.addWidget(self.connection_button, 4, 0, 1, 2)
+        self.restart = RestartMenu(self)
+        connection_row = QHBoxLayout()
+        connection_row.addWidget(self.restart.button, 1)
+        connection_row.addWidget(self.connection_button, 1)
+        connection_layout.addLayout(connection_row, 4, 0, 1, 2)
         
         layout.addWidget(connection_group)
 
@@ -1050,6 +1055,8 @@ class MainWindow(QMainWindow):
             self.all_stop_button.setEnabled(connected)
             self._refresh_control_ownership()
 
+        self.restart.refresh()
+        busy = busy or self.restart.busy
         self.connection_button.setEnabled(not busy)
         self.connection_button.setText(
             "断开" if connected else
@@ -1243,6 +1250,8 @@ class MainWindow(QMainWindow):
     
     def _connect_to_fish(self):
         """连接到机器鱼"""
+        if self.restart.busy and self.restart.phase != 'reconnect':
+            return
         if self._fish_connection_state != "disconnected":
             return
         try:
@@ -1454,6 +1463,8 @@ class MainWindow(QMainWindow):
         """Consume only the current connection's telemetry, exclusively on the GUI thread."""
         if source is not self.communication or self._fish_connection_state != 'connected':
             return
+        self.restart.last_state = (source, state, received_at)
+        self.restart.refresh()
         if self.variant == 'single' and state.get('control_protocol') == 'fish_board_binary_v1':
             if state.get('control_armed'):
                 self._single_remote_armed_seen = True
@@ -1565,6 +1576,7 @@ class MainWindow(QMainWindow):
                     self.video_widget.set_fish_connection_available(False)
                     self.depth_panel.set_parent_connection_available(False)
                 self.connection_status_label.setText("连接断开")
+                self.restart.refresh()
                 self.status_bar.showMessage("连接已断开")
                 self._apply_main_ui_state()
                 self._log_message("机器鱼连接已断开")
@@ -1823,6 +1835,10 @@ class MainWindow(QMainWindow):
     
     def closeEvent(self, event):
         """窗口关闭事件"""
+        if self.restart.busy:
+            event.ignore()
+            self.restart.dialog.show()
+            return
         self._save_splitter_sizes()
         if hasattr(self, 'top_camera_widget'):
             self.top_camera_widget.shutdown()

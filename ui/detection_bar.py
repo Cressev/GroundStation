@@ -4,9 +4,9 @@ from collections import deque
 from pathlib import Path
 import time
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (QBoxLayout, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QPushButton,
-                             QSizePolicy, QWidget)
+                             QMessageBox, QSizePolicy, QWidget)
 
 from stereo.detection import DetectionWorker, MAX_AGE, MODEL_DIR
 from ui.numeric_inputs import NoWheelComboBox
@@ -16,12 +16,16 @@ class DetectionBar(QWidget):
     """每次启动保持关闭，只记住选择的权重，不控制视频服务。"""
 
     KEY = "stereo/detection_weights"
+    TRUST_KEY = "stereo/trusted_biology_sha256"
+    message = pyqtSignal(str)
 
     def __init__(self, settings, label):
         super().__init__()
         self.settings = settings
         self.label = label
         self.worker = None
+        self.approved = None
+        self.trusted = set(settings.value(self.TRUST_KEY, "", type=str).split())
         self.device = None
         self.timestamps = deque()
         self.last_frame = self.last_stamp = self.shape = None
@@ -41,7 +45,7 @@ class DetectionBar(QWidget):
         if saved:
             self._select_path(Path(saved))
         self.choose = QPushButton("选权重…")
-        self.choose.setToolTip("选择可信的 ONNX 或已核验的 Brackish 生物模型 PT")
+        self.choose.setToolTip("选择 ONNX 或可信的 YOLOv8/11 水下生物检测 PT")
         self.choose.clicked.connect(self._browse)
         self.rate = NoWheelComboBox()
         self.rate.setToolTip("识别上限，与相机采集、录像和显示帧率相互独立")
@@ -88,12 +92,12 @@ class DetectionBar(QWidget):
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择 YOLO 检测权重",
                     self.models.currentData() or str(MODEL_DIR),
-                    "检测权重 (*.onnx *.pt);;ONNX (*.onnx);;Brackish 生物模型 (*.pt)")
+                    "检测权重 (*.onnx *.pt);;ONNX (*.onnx);;水下生物检测 (*.pt)")
         if path:
             self._select_path(Path(path))
 
     def _refresh_path(self):
-        self.models.setToolTip(self.models.currentData() or "先选择 ONNX 或 Brackish PT 权重")
+        self.models.setToolTip(self.models.currentData() or "先选择 ONNX 或水下生物 PT 权重")
         self.enabled_box.setEnabled(bool(self.models.currentData()))
 
     def _changed(self):
@@ -103,6 +107,7 @@ class DetectionBar(QWidget):
 
     def _toggle(self, enabled):
         self.device = None
+        self.approved = None
         if enabled and self.worker is None:
             self.worker = DetectionWorker()
         self.reset_source()
@@ -121,7 +126,10 @@ class DetectionBar(QWidget):
         self.label.set_boxes([])
         if self.worker:
             path = self.models.currentData() if self.enabled_box.isChecked() else None
-            self.worker.configure(path)
+            trusted = self.trusted.copy() if path and Path(path).suffix.lower() == ".pt" else set()
+            if self.approved:
+                trusted.add(self.approved)
+            self.worker.configure(path, trusted)
             if path:
                 self.status.setText("等待左目")
 
@@ -135,14 +143,50 @@ class DetectionBar(QWidget):
         self.last_frame = time.perf_counter()
         self.worker.submit(frame, self.rate.currentData())
 
+    def _confirm_pt(self, result):
+        """来源由用户确认；仅在子进程核验和预热通过后持久化。"""
+        path = result["path"]
+        generation = self.worker.generation
+        self.timer.stop()
+        dialog = QMessageBox(QMessageBox.Warning, "确认水下生物模型来源", "",
+                             QMessageBox.Yes | QMessageBox.No, self)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"是否信任并加载这份水下生物检测权重？\n{path}\n"
+                       "PT 文件存在执行代码的风险。只加载自己训练或来源可信的文件。\n"
+                       "加载成功后记住此文件；内容变化会再次询问。")
+        dialog.setDetailedText("SHA256: " + result["confirm"])
+        dialog.setDefaultButton(QMessageBox.No)
+        answer = dialog.exec_()
+        dialog.deleteLater()
+        if not self.worker or not self.enabled_box.isChecked():
+            return
+        self.timer.start()
+        if generation != self.worker.generation or path != self.models.currentData():
+            return
+        if answer != QMessageBox.Yes:
+            self.enabled_box.setChecked(False)
+            self.status.setText("已取消加载")
+            return
+        self.approved = result["confirm"]
+        self.reset_source()
+        self.status.setText("加载中…")
+
     def poll(self):
         result = self.worker.take_latest()
         now = time.perf_counter()
+        if result and "confirm" in result:
+            self._confirm_pt(result)
+            return
         if result and "error" in result:
             self.enabled_box.setChecked(False)
             self.status.setText("识别失败 · 悬停查看")
             self.status.setToolTip(result["error"])
+            self.message.emit(f"左目识别失败（{self.models.currentText()}）：{result['error']}")
             return
+        if result and self.approved and result.get("digest") == self.approved:
+            self.trusted.add(self.approved)
+            self.settings.setValue(self.TRUST_KEY, " ".join(sorted(self.trusted)))
+            self.approved = None
         if result and "device" in result:
             self.device = result["device"]
             if result["fallback"]:

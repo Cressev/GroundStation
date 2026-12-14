@@ -130,7 +130,7 @@ class RestartMenu(QObject):
         answer = QMessageBox.question(w, '重启地面站程序',
             '只重启电脑上的地面站，不重启机器鱼或板端服务。\n'
             '当前连接会断开，未保存的曲线和参数修改将丢失。\n'
-            '重开后沿用当前鱼型，不自动连接或启动控制。确定重启？',
+            '重开后返回鱼型选择页，不自动连接或启动控制。确定重启？',
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
@@ -138,9 +138,9 @@ class RestartMenu(QObject):
                 or state != w._fish_connection_state or self.blocked(local=True)):
             w._log_message('地面站重启已取消：连接或运行状态发生变化')
             return
-        self.relaunch = (w.variant, w.isMaximized())
+        self.relaunch = w.isMaximized()
         self.refresh()
-        w._log_message('重启地面站程序：正在关闭本机窗口，保留当前鱼型')
+        w._log_message('重启地面站程序：正在关闭本机窗口，返回鱼型选择页')
         if not w.close():
             self.relaunch = None
             self.refresh()

@@ -1,4 +1,4 @@
-"""左目目标检测：ONNX 或已核验的 Brackish PT，共用等比填充和去重。"""
+"""左目目标检测：ONNX 或可信水下生物 PT，共用等比填充和去重。"""
 
 import ast
 import hashlib
@@ -82,20 +82,48 @@ class YoloDetector:
         return self.session.run(None, {self.input_name: blob})[0]
 
 
-def _brackish_bytes(path):
-    """只解析核验过的两份水下生物检查点；校验后不再重开路径。"""
+class TrustRequired(Exception):
+    """未确认的文件只计算摘要，不反序列化。"""
+
+
+def _pt_bytes(path, trusted):
+    """校验和加载使用相同字节，避免同名替换继承信任。"""
+    limit = 256 * 1024 * 1024
     with Path(path).open("rb") as stream:
-        data = stream.read(max(BRACKISH_PT.values()) + 1)
-    if BRACKISH_PT.get(hashlib.sha256(data).hexdigest()) != len(data):
-        raise ValueError("PT 仅支持已核验的 Brackish-v8n 和 Brackish-v8s 生物模型")
-    return io.BytesIO(data)
+        data = stream.read(limit + 1)
+    if not data or len(data) > limit:
+        raise ValueError("PT 文件为空或超过 256 MiB")
+    digest = hashlib.sha256(data).hexdigest()
+    if BRACKISH_PT.get(digest) != len(data) and digest not in trusted:
+        raise TrustRequired(digest)
+    return io.BytesIO(data), digest
 
 
-class BrackishDetector(YoloDetector):
-    """在推理子进程直接用 PyTorch 读已核验的生物模型，不导出中间文件。"""
+def _biology_names(names):
+    """只接受全部类别均在支持范围内的水下生物检测模型。"""
+    supported = {
+        "fish", "small_fish", "crab", "shrimp", "jellyfish", "starfish",
+        "sea_cucumber", "shell", "scallop", "sea_urchin", "urchin", "coral",
+        "鱼", "鱼类", "小鱼", "螃蟹", "蟹", "虾", "水母", "海星", "海参", "贝壳",
+        "扇贝", "海胆", "珊瑚",
+    }
+    if isinstance(names, (tuple, list)):
+        names = dict(enumerate(names))
+    if not isinstance(names, dict) or not names:
+        raise ValueError("PT 缺少类别表")
+    labels = {int(k): str(v) for k, v in names.items()}
+    if (set(labels) != set(range(len(names))) or
+            any(v.strip().lower().replace(" ", "_").replace("-", "_") not in supported
+                for v in labels.values())):
+        raise ValueError("PT 类别不在支持的水下生物范围内，请选择纯生物检测模型")
+    return labels
 
-    def __init__(self, path):
-        data = _brackish_bytes(path)
+
+class BiologyDetector(YoloDetector):
+    """在推理子进程受限读取标准 YOLOv8/11 生物检测检查点。"""
+
+    def __init__(self, path, trusted):
+        data, self.digest = _pt_bytes(path, trusted)
         runtime = MODEL_DIR.parents[1] / ".runtime"
         vendor = runtime / "torch-vendor.txt"
         if vendor.is_file():
@@ -106,12 +134,30 @@ class BrackishDetector(YoloDetector):
         os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false",
                           YOLO_CONFIG_DIR=str(runtime / "ultralytics"))
         import torch
+        from torch import nn
+        from ultralytics.nn import modules as m
+        from ultralytics.nn.tasks import DetectionModel
         self.torch = torch
         torch.set_num_threads(3)
-        checkpoint = torch.load(data, map_location="cpu", weights_only=False)
-        model = checkpoint["model"].float().eval()
+        layers = [set, DetectionModel, nn.SiLU, nn.BatchNorm2d, nn.ModuleList, nn.Sequential,
+                  nn.Conv2d, nn.Identity, nn.MaxPool2d, nn.Upsample, m.Attention, m.Bottleneck,
+                  m.C2PSA, m.C2f, m.block.C3k, m.C3k2, m.DFL, m.block.PSABlock, m.SPPF,
+                  m.Concat, m.Conv, m.DWConv, m.Detect]
+        try:
+            with torch.serialization.safe_globals(layers):
+                checkpoint = torch.load(data, map_location="cpu", weights_only=True)
+        except Exception as exc:
+            raise ValueError("PT 受限读取失败，请选用标准 YOLOv8/11 Detect 生物权重") from exc
+        model = checkpoint.get("ema") if isinstance(checkpoint, dict) else None
+        if model is None and isinstance(checkpoint, dict):
+            model = checkpoint.get("model")
+        if type(model) is not DetectionModel or type(model.model[-1]) is not m.Detect:
+            raise ValueError("需要完整的 YOLOv8/11 Detect 生物模型，不能只含参数字典")
+        self.names = _biology_names(model.names)
+        if model.model[-1].nc != len(self.names):
+            raise ValueError("检测头类别数与生物类别表不匹配")
+        model = model.float().eval()
         self.width = self.height = 640
-        self.names = model.names
         self.device = "CPU"
         self.fallback = "PyTorch 未检测到 CUDA"
         sample = np.zeros((640, 640, 3), np.uint8)
@@ -163,11 +209,11 @@ def decode(pred, names, dx, dy, width, height):
             for i in np.asarray(keep).ravel()[:30]]
 
 
-def _cuda_main(pipe, path):
+def _cuda_main(pipe, path, trusted):
     """分开加载两套运行库，不改变主进程的图像增强运行库。"""
     try:
         if Path(path).suffix.lower() == ".pt":
-            model = BrackishDetector(path)
+            model = BiologyDetector(path, trusted)
         else:
             runtime = MODEL_DIR.parents[1] / ".runtime" / "onnx-gpu"
             if (runtime / "onnxruntime").is_dir():
@@ -179,12 +225,15 @@ def _cuda_main(pipe, path):
                     os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ["PATH"]
                     dll_handle = os.add_dll_directory(str(dll_dir))  # 保持到 CUDA 延迟加载完成
             model = YoloDetector(path, cuda=True)
-        pipe.send({"device": model.device, "fallback": getattr(model, "fallback", "")})
+        pipe.send({"device": model.device, "fallback": getattr(model, "fallback", ""),
+                   "digest": getattr(model, "digest", None)})
         while True:
             frame = pipe.recv()
             if frame is None:
                 return
             pipe.send({"boxes": model(frame)})
+    except TrustRequired as exc:
+        pipe.send({"confirm": str(exc)})
     except (BrokenPipeError, EOFError):
         pass
     except Exception as exc:
@@ -196,16 +245,17 @@ def _cuda_main(pipe, path):
 class CudaDetector:
     """阻塞通信只发生在识别工作线程，同一时刻最多传一张左图。"""
 
-    def __init__(self, path):
+    def __init__(self, path, trusted=()):
         ctx = multiprocessing.get_context("spawn")
         self.pipe, child = ctx.Pipe()
-        self.process = ctx.Process(target=_cuda_main, args=(child, path), daemon=True)
+        self.process = ctx.Process(target=_cuda_main, args=(child, path, trusted), daemon=True)
         try:
             self.process.start()
             child.close()
             ready = self._read(45)
             self.device = ready["device"]
             self.fallback = ready["fallback"]
+            self.digest = ready["digest"]
         except Exception:
             child.close()
             self.close()
@@ -215,6 +265,8 @@ class CudaDetector:
         if not self.pipe.poll(timeout):
             raise TimeoutError("CUDA 响应超时")
         result = self.pipe.recv()
+        if "confirm" in result:
+            raise TrustRequired(result["confirm"])
         if "error" in result:
             raise RuntimeError(result["error"])
         return result
@@ -232,12 +284,12 @@ class CudaDetector:
                 self.process.join(1)
 
 
-def load_detector(path):
+def load_detector(path, trusted=()):
     """CUDA 初始化或预热失败才回退，预览仍可使用。"""
     if not Path(path).is_file():
         raise ValueError("找不到识别权重")
     if Path(path).suffix.lower() == ".pt":
-        return CudaDetector(path)
+        return CudaDetector(path, trusted)
     if Path(path).suffix.lower() != ".onnx":
         raise ValueError("权重格式不支持")
     try:
@@ -256,14 +308,16 @@ class DetectionWorker:
         self.condition = threading.Condition()
         self.closed = False
         self.generation = 0
+        self.trusted = ()
         self.path = self.pending = self.output = None
         self.thread = threading.Thread(target=self._run, name="left-detection", daemon=True)
         self.thread.start()
 
-    def configure(self, path):
+    def configure(self, path, trusted=()):
         """切换模型、关闭或重置视频源；在途推理完成后检查版本。"""
         with self.condition:
             self.path = path
+            self.trusted = tuple(trusted)
             self.pending = self.output = None
             self.generation += 1
             self.condition.notify()
@@ -293,7 +347,7 @@ class DetectionWorker:
                 self.condition.wait_for(lambda: self.closed or self.path != loaded or self.pending)
                 if self.closed:
                     break
-                path, generation = self.path, self.generation
+                path, generation, trusted = self.path, self.generation, self.trusted
                 loading = path != loaded
                 if not loading:
                     delay = next_start - time.perf_counter()
@@ -310,7 +364,7 @@ class DetectionWorker:
                     loaded = None
                     if not path:
                         continue
-                    model = self.factory(path)
+                    model = self.factory(path, trusted) if trusted else self.factory(path)
                     loaded = path
                     next_start = 0
                     result = {"ready": True}
@@ -323,11 +377,15 @@ class DetectionWorker:
                     boxes = model(frame)
                     result = dict(stamp=stamp, boxes=boxes, finished=time.perf_counter())
                 result.update(device=getattr(model, "device", "CPU"), fallback=getattr(model, "fallback", ""))
+                if getattr(model, "digest", None):
+                    result["digest"] = model.digest
+            except TrustRequired as exc:
+                result = {"confirm": str(exc), "path": path}
             except Exception as exc:
                 result = {"error": str(exc)[:300] or type(exc).__name__}
             with self.condition:
                 if not self.closed and generation == self.generation:
-                    if "error" in result:
+                    if "error" in result or "confirm" in result:
                         self.path = self.pending = None
                     self.output = result
         if isinstance(model, CudaDetector):

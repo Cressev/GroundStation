@@ -9,12 +9,15 @@
 |---|---|---|
 | `detection/*.onnx` | 左目 YOLO 检测权重；重开页面时扫描，也可点“选权重…”从其他目录加载 | YOLOv8/11 Detect 导出单输入、单输出、FP32、不含 NMS 的 ONNX |
 | `detection/Brackish-v8n.pt`、`detection/Brackish-v8s.pt` | 已核验的六类水下生物模型，直接用 PyTorch 推理 | 已有 Brackish 原始训练检查点，不做格式转换 |
+| `detection/*.pt` | 可信自训水下生物模型，首次启用时确认来源 | 标准 Ultralytics YOLOv8/11 Detect 完整检查点，最大 256 MiB |
 | `ucolor/ucolor_256.onnx.zip` | Ucolor 256×256、RGB+GDCP 双输入 ONNX 外部张量压缩包 | 运行 `ref/convert_ucolor_to_onnx.py` |
 | `ucolor/runtime/` | 解压后的 `__MODEL_PROTO.onnx` 和外部张量文件，供 ONNX Runtime 加载 | 解压上述 zip |
 
 ## 当前模型校验值
 
-左目检测的本机示例源自已有的 Brackish 水下六类模型（DetectionBench）。权重来源、训练数据和许可证与地面站代码独立。PT 只接受下列两份内容匹配的检查点，不依赖文件名，不加载未核验的 PT 文件。
+左目检测的本机示例源自已有的 Brackish 水下六类模型（DetectionBench）。权重来源、训练数据和许可证与地面站代码独立。下列两份 PT 按内容核验免确认，其他生物 PT 首次勾选识别时需确认可信来源。仅成功加载的摘要保存到本机 QSettings 的 `stereo/trusted_biology_sha256`，不按文件名信任。确认来源不代表已通过模型兼容性检查。
+
+PT 支持的水下生物类别包括鱼、小鱼、蟹、虾、水母、海星、海参、贝壳、扇贝、海胆、珊瑚的指定中英文名称。全部类别均须受支持。仅使用 PyTorch 受限加载，不支持纯参数字典、自定义层、分割或其他任务。读取失败请查看系统信息；不要加载来源不明的文件。
 
 | 模型文件 | 字节数 | SHA256 |
 |---|---:|---|

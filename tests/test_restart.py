@@ -80,7 +80,7 @@ def test_local_offline_restarts_only_after_confirmation(windows, variant):
         assert w.isVisible() and r.relaunch is None
         r.local_action.trigger()
         r.request_local()
-        assert r.relaunch == (variant, True) and not w.isVisible()
+        assert r.relaunch is True and not w.isVisible()
         quit_app.assert_called_once()
         ssh.assert_not_called()
 
@@ -93,7 +93,7 @@ def test_local_connected_disconnects_without_ssh(ready, variant):
             patch.object(QApplication, 'quit') as quit_app:
         w.restart.local_action.trigger()
         quit_app.assert_called_once()
-    assert not source.connected and w.restart.relaunch == (variant, False)
+    assert not source.connected and w.restart.relaunch is False
     w.restart.run.assert_not_called()
 
 
@@ -134,14 +134,23 @@ def test_offline_restart_blocked_by_recording_and_busy(windows):
 
 def test_restart_arguments():
     import main
-    assert main.restart_options([]) is None
-    assert main.restart_options(['--restart-groundstation', 'invalid', 'normal']) is None
     with patch.object(main.subprocess, 'Popen') as spawn:
-        main.relaunch('dual', True)
+        main.relaunch(True)
         command = spawn.call_args.args[0]
         assert command[:2] == [sys.executable, str(Path(main.__file__).resolve())]
-        assert main.restart_options(command[2:]) == ('dual', True)
+        assert command[2:] == ['--restart-groundstation', 'maximized']
         assert spawn.call_args.kwargs['cwd'] == str(Path(main.__file__).resolve().parent)
+
+
+@pytest.mark.parametrize("args", [["dual", "maximized"], ["normal"]])
+def test_restart_can_cancel_at_variant_picker(args, monkeypatch):
+    import main
+    monkeypatch.setattr(sys, 'argv', ['main.py', '--restart-groundstation', *args])
+    with patch.object(main, 'QApplication'), patch.object(main, 'MainWindow') as window, \
+            patch.object(main.FishVariantDialog, 'exec_', return_value=main.QDialog.Rejected) as choose:
+        main.main()
+        choose.assert_called_once()
+        window.assert_not_called()
 
 
 def test_confirmation_rechecks_original_connection(ready):

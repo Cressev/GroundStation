@@ -13,6 +13,7 @@ from PyQt5.QtCore import Qt
 from stereo.detection import decode, DetectionWorker, MAX_AGE
 from test_ui_state_machine import ensure_app
 from ui.stereo_camera_widget import StereoFishCameraWidget
+from test_last_connection import windows
 
 
 def wait_until(condition, timeout=2):
@@ -140,12 +141,102 @@ def test_left_overlay_only_no_recording_or_measurement_changes(view, tmp_path, m
         second.close()
 
 
-def test_unverified_pt_is_rejected_before_loading(tmp_path):
-    from stereo.detection import _brackish_bytes
+def test_pt_trust_is_content_bound(tmp_path):
+    from stereo.detection import _pt_bytes, TrustRequired
     path = tmp_path / "Brackish-v8n.pt"
     path.write_bytes(b"invalid")
-    with pytest.raises(ValueError, match="Brackish"):
-        _brackish_bytes(path)
+    with pytest.raises(TrustRequired) as ask:
+        _pt_bytes(path, ())
+    approved = str(ask.value)
+    assert _pt_bytes(path, (approved,))[0].read() == b"invalid"
+    path.write_bytes(b"changed")
+    with pytest.raises(TrustRequired):
+        _pt_bytes(path, (approved,))
+
+
+def test_biology_classes():
+    from stereo.detection import _biology_names
+    assert _biology_names(["海参", "starfish"]) == {0: "海参", 1: "starfish"}
+    for names in ([], {1: "fish"}, ["fish", "unknown"]):
+        with pytest.raises(ValueError):
+            _biology_names(names)
+
+
+def test_custom_pt_prompt_cancel_remember_and_replace(view, tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    from stereo.detection import _pt_bytes
+    prompts = []
+    responses = iter([QMessageBox.No, QMessageBox.Yes, QMessageBox.No])
+    def answer(dialog):
+        assert dialog.defaultButton() is dialog.button(QMessageBox.No)
+        prompts.append(dialog.detailedText())
+        return next(responses)
+    class Bio:
+        def __init__(self, path, trusted=()):
+            _, self.digest = _pt_bytes(path, trusted)
+    monkeypatch.setattr(QMessageBox, 'exec_', answer)
+    monkeypatch.setattr('ui.detection_bar.DetectionWorker', lambda: DetectionWorker(Bio))
+    path = tmp_path / "海参.pt"
+    path.write_bytes(b"test")
+    bar = view.detection
+    bar._select_path(path)
+    bar.enabled_box.click()
+    wait_until(lambda: not bar.enabled_box.isChecked())
+    assert not bar.trusted
+    bar.enabled_box.click()
+    wait_until(lambda: bar.trusted)
+    assert len(prompts) == 2 and prompts[0] == prompts[1]
+    bar.enabled_box.click()
+    second = StereoFishCameraWidget()
+    try:
+        restored = second.detection
+        restored.enabled_box.click()
+        wait_until(lambda: restored.device)
+        assert len(prompts) == 2
+        restored.enabled_box.click()
+        path.write_bytes(b"new")
+        restored.enabled_box.click()
+        wait_until(lambda: not restored.enabled_box.isChecked())
+        assert len(prompts) == 3 and prompts[-1] != prompts[0]
+    finally:
+        second.close()
+
+
+@pytest.mark.skipif(not os.getenv("GS_TEST_BRACKISH_PT"), reason="可选：本机生物权重新摘要确认和预热")
+def test_native_biology_approval(view, tmp_path, monkeypatch):
+    """仅改变本机生物模型副本的 ZIP 备注，测试新摘要的实际加载与复用。"""
+    import shutil
+    import zipfile
+    from PyQt5.QtWidgets import QMessageBox
+    from stereo.detection import MODEL_DIR
+    path = tmp_path / "测试生物.pt"
+    shutil.copyfile(MODEL_DIR / "Brackish-v8n.pt", path)
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.comment = b"test approved biology model"
+    prompts = []
+    def confirm(dialog):
+        prompts.append(dialog.detailedText())
+        return QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, "exec_", confirm)
+    bar = view.detection
+    bar._select_path(path)
+    bar.enabled_box.click()
+    wait_until(lambda: bar.device or not bar.enabled_box.isChecked(), 50)
+    assert bar.device and len(prompts) == 1 and bar.trusted, bar.status.toolTip()
+    assert bar.device == "GPU" or not os.getenv("GS_REQUIRE_GPU")
+    bar.submit(np.zeros((480, 640, 3), np.uint8))
+    wait_until(lambda: bar.last_stamp, 3)
+    bar.enabled_box.click()
+
+
+def test_error_reaches_system_log(windows, tmp_path):
+    w = windows[0]("dual")
+    bar = w.video_widget.detection
+    bar._select_path(tmp_path / "missing.pt")
+    bar.enabled_box.click()
+    wait_until(lambda: not bar.enabled_box.isChecked())
+    for text in (w.info_text.toPlainText(), (tmp_path/'logs/groundstation_dual.log').read_text(encoding='utf-8')):
+        assert "missing.pt" in text and "找不到识别权重" in text
 
 
 def test_both_formats_listed_and_legacy_selection_restored(tmp_path, monkeypatch):

@@ -660,6 +660,7 @@ class MainWindow(QMainWindow):
         self.board_state_signal.connect(self._handle_board_state, Qt.QueuedConnection)
         if self.variant == "dual":
             self.video_widget.state_changed.connect(self._sync_video_actions)
+            self.video_widget.detection.message.connect(self._log_message)
             self.video_widget.set_fish_connection_available(False)
             self.depth_panel.set_parent_connection_available(False)
         self._sync_video_actions()

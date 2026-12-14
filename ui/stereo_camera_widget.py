@@ -305,12 +305,15 @@ class StereoFishCameraWidget(QWidget):
         self.stream_client = StereoVideoClient()
         self.worker = StereoWorker()
         self.stream_client.stereo_sink = self._submit_stereo
+        self._rx_totals = (0, 0)
+        self._rx_sample = None
         self._local_model = None
         self._local_result = None
         self._chosen_calibration = None
         self._board_calibration = None
         self._source_descriptor = None
         self._source_epoch = None
+        self._last_camera_error = None
         self._resolution_options = []
         self._resolution_supported = False
         self._resolution_pending = None
@@ -502,7 +505,7 @@ class StereoFishCameraWidget(QWidget):
             self.capture_fps_combo.model().item(self.capture_fps_combo.count()-1).setEnabled(False)
         self.capture_fps_combo.setCurrentIndex(-1)
         self.capture_fps_combo.currentIndexChanged.connect(lambda _: self._apply_ui_state())
-        self.capture_fps_combo.setToolTip('相机和上传目标帧率；实际接收、保存及显示帧率可能较低。关闭摄像头后应用。')
+        self.capture_fps_combo.setToolTip('开启时按所选 FPS 同步采集和上传目标。灰色档位表示相机未报告支持；实际接收帧率可能较低。')
         resolution_row.addWidget(self.capture_fps_combo)
         self.resolution_apply_btn = QPushButton('应用设置')
         self.resolution_apply_btn.setMinimumWidth(75)
@@ -631,13 +634,17 @@ class StereoFishCameraWidget(QWidget):
         self.camera_state_label = QLabel("摄像头: 未连接")
         self.camera_state_label.setFont(QFont("Arial", 11, QFont.Bold))
         self.fps_label = QLabel("显示帧率: --")
+        self.receive_label = QLabel("双目实收: --")
+        self.receive_label.setToolTip('最近约一秒收到的完整双目帧及 JPEG 净载荷，不含协议开销；不会改变相机可选档位。')
         self.fps_label.setToolTip('地面站实际显示帧率：预览最多约50次/秒，处理跟不上会取最新帧；不等于采集、接收或高速录像帧率。')
         self.resolution_label = QLabel("分辨率: --")
-        for label in (self.status_label, self.camera_state_label, self.fps_label, self.resolution_label):
+        for label in (self.status_label, self.camera_state_label, self.receive_label,
+                      self.fps_label, self.resolution_label):
             label.setWordWrap(True)
             label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         status_layout.addWidget(self.status_label)
         status_layout.addWidget(self.camera_state_label)
+        status_layout.addWidget(self.receive_label)
         status_layout.addWidget(self.fps_label)
         status_layout.addWidget(self.resolution_label)
         layout.addWidget(status_group)
@@ -756,6 +763,7 @@ class StereoFishCameraWidget(QWidget):
         self._relay_mode = False
         self._board_calibration = self._source_descriptor = None
         self._source_epoch = None
+        self._last_camera_error = None
         self._resolution_pending = None
         self._resolution_options = []
         self._resolution_supported = False
@@ -784,7 +792,6 @@ class StereoFishCameraWidget(QWidget):
 
         self.connect_btn.setEnabled(can_connect)
         self.disconnect_btn.setEnabled(can_disconnect)
-        self.cam_btn.setEnabled(stream_connected and camera_ready and self._resolution_pending is None)
         resolution_ready = (stream_connected and self._camera_state == 'off' and
                             not self.recording and not self._record_finalizing and self._resolution_supported and
                             self._resolution_pending is None)
@@ -795,6 +802,9 @@ class StereoFishCameraWidget(QWidget):
                   if self._source_descriptor else None)
         selected_fps = self.capture_fps_combo.currentData()
         mode_valid = selected_fps in self._fps_options.get(self.resolution_combo.currentData(), [])
+        can_open = not self._capture_mode_supported or (resolution_ready and mode_valid)
+        self.cam_btn.setEnabled(stream_connected and camera_ready and self._resolution_pending is None
+                                and (camera_on or can_open))
         changed = self.resolution_combo.currentData() != actual
         if self._capture_mode_supported:
             changed = changed or selected_fps != self._capture_fps or selected_fps != self._stream_fps
@@ -877,8 +887,8 @@ class StereoFishCameraWidget(QWidget):
         self._capture_mode_supported = (info.get('capture_mode_switch') is True and
                                         any(fps_options.values()))
         reported_fps = info.get('capture_fps')
-        if type(reported_fps) is int and reported_fps in (15, 30, 60, 120):
-            self._capture_fps = reported_fps
+        self._capture_fps = (reported_fps if type(reported_fps) is int and
+                             reported_fps in (15, 30, 60, 120) else None)
         self._resolution_supported = (self._relay_mode and self._source_descriptor is not None and
                                       info.get('resolution_switch') is True and bool(valid))
         actual = (info.get('source_width'), info.get('source_height'))
@@ -903,35 +913,54 @@ class StereoFishCameraWidget(QWidget):
             self.resolution_combo.blockSignals(False)
         self._refresh_fps_choices(self._capture_fps if resolved or selected is None or not previous_capability else None)
         if self._resolution_pending:
-            self.resolution_hint.setText('分辨率设置中，等待板端确认…')
+            self.resolution_hint.setText('正在确认采集和上传设置…')
         elif not self._resolution_supported:
             self.resolution_hint.setText('视频服务未提供可切换档位；请升级板端双目传输服务并检查相机枚举。')
         else:
-            prefix = '已确认' if self._camera_state == 'on' else '下次采集'
+            prefix = '已确认' if self._camera_state == 'on' else '板端当前设置'
             fps_text = (f" · 采集目标 {self._capture_fps} FPS · 上传目标 {self._stream_fps:g} FPS"
                         if self._capture_mode_supported and self._capture_fps else ' · 旧服务不支持采集帧率选择')
             actual_fps = info.get('actual_capture_fps')
             if type(actual_fps) in (int, float) and actual_fps > 0:
                 fps_text += f' · 驱动读回 {actual_fps:g} FPS'
-            self.resolution_hint.setText(f'{prefix}：每目 {actual[0]//2}×{actual[1]} · 双目 {actual[0]}×{actual[1]}{fps_text}。关闭摄像头后应用；测距须匹配NPZ。')
-            if resolved and (actual != pending['size'] or
-                             (pending.get('fps') is not None and pending['fps'] != self._capture_fps)):
-                self.resolution_hint.setText('设置未生效，已恢复板端实际档位。'+self.resolution_hint.text())
+            hint = '开启时自动同步所选档位。' if self._capture_mode_supported and not self.camera_on else ''
+            self.resolution_hint.setText(f'{prefix}：每目 {actual[0]//2}×{actual[1]} · 双目 {actual[0]}×{actual[1]}{fps_text}。{hint}')
+            if resolved:
+                requested = pending.get('fps')
+                # 同档重试会回显上次相机错误，直到 CAM_ON 成功才清除。
+                repeated = (pending.get('previous_error') == info.get('error')
+                            and pending.get('epoch') == info.get('camera_epoch'))
+                confirmed = actual == pending['size'] and (not info.get('error') or repeated)
+                if requested is not None:
+                    confirmed = (confirmed and self._capture_mode_supported and
+                                 requested in fps_options.get(actual, []) and
+                                 requested == self._capture_fps == info.get('stream_fps'))
+                if not confirmed:
+                    self.resolution_hint.setText('设置未完全生效，请检查采集和上传目标。'+self.resolution_hint.text())
+                elif pending.get('start_camera') and not self.camera_on:
+                    if acknowledged and not pending['querying'] and info.get('camera_on') is False:
+                        return True
+                    self.resolution_hint.setText('未及时收到开机前确认，请重新点击开启摄像头。')
+        return False
 
-    def _apply_resolution(self):
-        """Request one camera-off configuration transaction; never reopen automatically."""
+    def _apply_resolution(self, *, start_camera=False):
+        """应用设置只改档位；用户点击开启时，等待同一请求的完整回执再开机。"""
         self._apply_ui_state()
-        if not self.resolution_apply_btn.isEnabled():
+        if start_camera:
+            if not self.cam_btn.isEnabled() or self._camera_state != 'off' or not self._capture_mode_supported:
+                return
+        elif not self.resolution_apply_btn.isEnabled():
             return
         width, height = self.resolution_combo.currentData()
         request_id = f'{self.stream_client.connection_id}_{time.monotonic_ns()}'
         fps = self.capture_fps_combo.currentData() if self._capture_mode_supported else None
         command = 'SET_CAPTURE_MODE' if fps is not None else 'SET_RESOLUTION'
         self._resolution_pending = dict(id=request_id, size=(width, height), fps=fps,
-                                        command=command, querying=False)
+                                        command=command, querying=False, start_camera=start_camera,
+                                        previous_error=self._last_camera_error, epoch=self._source_epoch)
         self._clear_local_frames()
         self._selected_point = None
-        self.resolution_hint.setText('分辨率设置中，等待板端确认…')
+        self.resolution_hint.setText('正在确认采集和上传设置…')
         self._apply_ui_state()
         request = (f'{command} {width} {height} {fps} {request_id}' if fps is not None
                    else f'{command} {width} {height} {request_id}')
@@ -1358,11 +1387,18 @@ class StereoFishCameraWidget(QWidget):
             QMessageBox.warning(self, "切换失败", "请先连接视频服务")
             return
         if self._camera_state == "off":
+            if self._capture_mode_supported:
+                self._apply_resolution(start_camera=True)
+                return
             desired_on = True
         elif self._camera_state == "on":
             desired_on = False
         else:
             return
+        self._send_camera_power(desired_on)
+
+    def _send_camera_power(self, desired_on):
+        """仅在当前连接的目标档位已确认或旧协议没有档位功能时发开关命令。"""
         self._camera_state = "turning_on" if desired_on else "turning_off"
         if not desired_on:
             self._clear_local_frames()
@@ -1487,6 +1523,13 @@ class StereoFishCameraWidget(QWidget):
                     f"板上录制文件: {info_file}" if info_file else "板上录制已停止")
             self._apply_ui_state()
         elif msg_type == "node_state":
+            # 换档回执后，服务还可能广播一次同一档位的关机状态。
+            # 不让这条旧消息提前结束 CAM_ON 事务（超时后仍会主动查询）。
+            if (self._camera_state == 'turning_on' and self._relay_mode
+                    and info.get('camera_on') is False
+                    and (not info.get('error') or info.get('error') == self._last_camera_error)
+                    and info.get('command') in (None, 'SET_CAPTURE_MODE')):
+                return
             # 板上真实状态（GET_STATE 应答）：UI 按实际情况显示而非固定假设
             layout = info.get("preview_layout")
             if layout in ("raw_single", "raw_sbs", "processed"):
@@ -1508,7 +1551,8 @@ class StereoFishCameraWidget(QWidget):
             if self._source_epoch != info.get('camera_epoch'):
                 self.detection.reset_source()
             self._source_epoch = info.get('camera_epoch')
-            self._update_resolution_state(info)
+            self._last_camera_error = info.get('error')
+            start_camera = self._update_resolution_state(info)
             self.camera_state_label.setText(
                 f"摄像头: {'已开启' if enabled else '关闭——点击开启摄像头出画面'}")
             if info.get('error'):
@@ -1524,6 +1568,9 @@ class StereoFishCameraWidget(QWidget):
             self._refresh_preview_mode()
             if not self._relay_mode:
                 self.range_state_label.setText('本地测距: 旧服务未提供同步双目和标定')
+            if start_camera:
+                self._send_camera_power(True)
+                return
             self._apply_ui_state()
         elif msg_type == "measurement":
             return  # 不能将旧板端读数叠加在电脑端另一帧上。
@@ -1681,6 +1728,8 @@ class StereoFishCameraWidget(QWidget):
 
     def _clear_local_frames(self):
         """Invalidate camera-off results, including a calculation already in flight."""
+        self._rx_sample = None
+        self.receive_label.setText("双目实收: --")
         self.detection.reset_source()
         self._set_local_ranging(False)
         self._local_result = None
@@ -1876,6 +1925,8 @@ class StereoFishCameraWidget(QWidget):
                 self._resolution_pending is None and
                 metadata.get('connection_id') == self.stream_client.connection_id and
                 (self._source_epoch is None or metadata.get('camera_epoch') == self._source_epoch)):
+            frames, size = self._rx_totals
+            self._rx_totals = frames + 1, size + len(jpeg)
             with self._raw_record_lock:
                 recorder = self._raw_record_worker
             if recorder is not None:
@@ -1886,8 +1937,26 @@ class StereoFishCameraWidget(QWidget):
         """Keep an explicit user choice when subsequent state packets arrive."""
         self._record_mode_user_selected = True
 
+    def _update_receive_rate(self, now):
+        """在 GUI 线程对接收计数做差，不依赖预览解码或测距刷新速度。"""
+        if self._stream_state != 'connected' or self._camera_state != 'on' or not self._relay_mode:
+            if self._rx_sample is not None:
+                self._rx_sample = None
+                self.receive_label.setText("双目实收: --")
+            return
+        frames, size = self._rx_totals
+        if self._rx_sample is not None:
+            start, first, offset = self._rx_sample
+            elapsed = now - start
+            if elapsed < 1:
+                return
+            self.receive_label.setText(
+                f'双目实收: {(frames-first)/elapsed:.1f} FPS · {(size-offset)*8e-6/elapsed:.2f} Mbps')
+        self._rx_sample = now, frames, size
+
     def _poll_local_result(self):
         """Pull a latest-only result without queued per-frame Qt signals."""
+        self._update_receive_rate(time.monotonic())
         result = self.worker.take_latest()
         if result is None or self._stream_state != 'connected' or self._camera_state != 'on':
             return

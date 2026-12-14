@@ -220,6 +220,93 @@ def test_reported_fps_choices_atomic_apply_and_busy_gate(view):
     assert not view.capture_fps_combo.isEnabled()
 
 
+def rate_state(view, upload=15, **extra):
+    """Simulate a relay initially capturing 60 but uploading 15 frames/s."""
+    options = [dict(width=512, height=48, fps=[15, 30, 60, 120]),
+               dict(width=640, height=48, fps=[30, 60])]
+    state(view, resolution_options=options, capture_mode_switch=True,
+          capture_fps=extra.pop('capture_fps', 60), stream_fps=upload, **extra)
+
+
+@pytest.mark.parametrize('initial', [15, 60])
+def test_direct_open_confirms_both_targets_once(view, initial):
+    """Opening without Apply must not inherit the relay's preview throttle."""
+    rate_state(view, initial)
+    view.cam_btn.click()
+    request = view.commands[-1].split()[-1]
+    assert view.commands == [f'SET_CAPTURE_MODE 512 48 60 {request}']
+    view.cam_btn.click()
+    rate_state(view, 60, command='SET_CAPTURE_MODE', request_id='old')
+    assert not view.cam_btn.isEnabled() and len(view.commands) == 1
+    rate_state(view, 60, command='SET_CAPTURE_MODE', request_id=request)
+    rate_state(view, 60)
+    assert view._camera_state == 'turning_on' and not view.cam_btn.isEnabled()
+    rate_state(view, 60, camera_on=True)
+    assert view.commands[1:] == ['CAM_ON'] and view.cam_btn.isEnabled()
+    view.cam_btn.click()
+    assert view.commands[-1] == 'CAM_OFF'
+
+
+@pytest.mark.parametrize('fault', ['late', 'wrong_upload', 'wrong_capture', 'wrong_size', 'error'])
+def test_incomplete_open_never_starts_camera(view, fault):
+    """Reject a stale or partial response without reducing hardware choices."""
+    rate_state(view)
+    view.capture_fps_combo.setCurrentIndex(3)
+    view.cam_btn.click()
+    request = view.commands[-1].split()[-1]
+    assert view.commands == [f'SET_CAPTURE_MODE 512 48 120 {request}']
+    if fault == 'late':
+        view._resolution_timeout(request)
+    rate_state(view, 15 if fault == 'wrong_upload' else 120,
+               capture_fps=60 if fault == 'wrong_capture' else 120,
+               width=640 if fault == 'wrong_size' else 512,
+               error='failed' if fault == 'error' else '',
+               command='SET_CAPTURE_MODE', request_id=request)
+    assert 'CAM_ON' not in view.commands and view._resolution_pending is None
+    if fault != 'wrong_size':
+        assert view.capture_fps_combo.model().item(3).isEnabled()
+
+
+def test_apply_alone_never_opens_camera(view):
+    """Applying a resolution and rate and opening are separate actions."""
+    rate_state(view)
+    view.resolution_combo.setCurrentIndex(1)
+    view.resolution_apply_btn.click()
+    request = view.commands[-1].split()[-1]
+    rate_state(view, 60, width=640, command='SET_CAPTURE_MODE', request_id=request)
+    assert view.commands[0] == f'SET_CAPTURE_MODE 640 48 60 {request}'
+    assert 'CAM_ON' not in view.commands
+    assert not view.camera_on
+
+
+def test_same_mode_can_retry_after_previous_camera_failure(view):
+    """A successful same-mode write can echo the previous CAM_ON error."""
+    rate_state(view, 60, command='CAM_ON', error='camera busy')
+    view.cam_btn.click()
+    request = view.commands[-1].split()[-1]
+    rate_state(view, 60, command='SET_CAPTURE_MODE', request_id=request, error='camera busy')
+    assert view.commands[-1] == 'CAM_ON'
+    rate_state(view, 60, command='CAM_ON', error='camera busy')
+    assert view._camera_state == 'off' and view.cam_btn.isEnabled()
+
+
+def test_slow_reception_does_not_reduce_fps_choices(view):
+    """Count only complete current frames and never feed network stats into capability."""
+    rate_state(view, 60, camera_on=True)
+    view.worker.submit = lambda *_: None
+    view._update_receive_rate(10)
+    for epoch in [99] + [0]*30:
+        view._submit_stereo(dict(connection_id=view.stream_client.connection_id,
+                                 camera_epoch=epoch), bytes(10000))
+    view._update_receive_rate(11)
+    assert '30.0 FPS' in view.receive_label.text() and '2.40 Mbps' in view.receive_label.text()
+    view._update_receive_rate(12)
+    assert '0.0 FPS' in view.receive_label.text()
+    rate_state(view, 60)
+    assert '--' in view.receive_label.text() and view.capture_fps_combo.currentData() == 60
+    assert view.capture_fps_combo.model().item(3).isEnabled() and not view.commands
+
+
 @pytest.mark.parametrize('width', [480, 1100])
 def test_capture_controls_do_not_overlap_or_force_horizontal_scroll(view, width):
     """Resolution, rate and apply stay separately visible on narrow pages."""

@@ -355,7 +355,11 @@ class StereoFishCameraWidget(QWidget):
         self._rec_elapsed = 0.0
         self._rec_status = '未录制'
         self._fps_count = 0
-        self._fps_t0 = time.time()
+        self._fps_t0 = time.monotonic()
+        self._result_timer = QTimer(self)
+        self._result_timer.setTimerType(Qt.PreciseTimer)
+        self._result_timer.setInterval(8)
+        self._result_timer.timeout.connect(self._poll_local_result)
         self._init_ui()
         self._init_connections()
         self.record_file_saved.connect(self._on_record_file_saved, Qt.QueuedConnection)
@@ -366,9 +370,6 @@ class StereoFishCameraWidget(QWidget):
         self._record_stats_timer = QTimer(self)
         self._record_stats_timer.setInterval(250)
         self._record_stats_timer.timeout.connect(self._update_recording_stats)
-        self._result_timer = QTimer(self)
-        self._result_timer.timeout.connect(self._poll_local_result)
-        self._result_timer.start(20)
         self._apply_ui_state()
         self._restore_calibration_selection()
 
@@ -636,7 +637,7 @@ class StereoFishCameraWidget(QWidget):
         self.fps_label = QLabel("显示帧率: --")
         self.receive_label = QLabel("双目实收: --")
         self.receive_label.setToolTip('最近约一秒收到的完整双目帧及 JPEG 净载荷，不含协议开销；不会改变相机可选档位。')
-        self.fps_label.setToolTip('地面站实际显示帧率：预览最多约50次/秒，处理跟不上会取最新帧；不等于采集、接收或高速录像帧率。')
+        self.fps_label.setToolTip('地面站预览更新频率：每 8 ms 检查最新帧，无新帧不重绘。与实收、录像和屏幕刷新率不同。')
         self.resolution_label = QLabel("分辨率: --")
         for label in (self.status_label, self.camera_state_label, self.receive_label,
                       self.fps_label, self.resolution_label):
@@ -789,6 +790,17 @@ class StereoFishCameraWidget(QWidget):
         stream_connected = self._stream_state == "connected"
         camera_ready = self._camera_state in ("off", "on")
         camera_on = self._camera_state == "on"
+        # 仅同步双目流需要轮询；旧服务通过 frame_received 直接推送。
+        preview_active = stream_connected and camera_on and self._relay_mode
+        if preview_active and not self._result_timer.isActive():
+            self._fps_count = 0
+            self._fps_t0 = time.monotonic()
+            self._result_timer.start()
+        elif not preview_active and self._result_timer.isActive():
+            self._result_timer.stop()
+            self._rx_sample = None
+            self.receive_label.setText("双目实收: --")
+            self.fps_label.setText("显示帧率: --")
 
         self.connect_btn.setEnabled(can_connect)
         self.disconnect_btn.setEnabled(can_disconnect)
@@ -1617,7 +1629,7 @@ class StereoFishCameraWidget(QWidget):
                 self._camera_state = "on"
                 self.camera_state_label.setText("摄像头: 已开启（画面回传中）")
             self._fps_count += 1
-            now = time.time()
+            now = time.monotonic()
             if now - self._fps_t0 >= 1.0:
                 fps = self._fps_count / (now - self._fps_t0)
                 self.fps_label.setText(f"显示帧率: {fps:.1f} FPS")

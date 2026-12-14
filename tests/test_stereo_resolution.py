@@ -228,6 +228,28 @@ def rate_state(view, upload=15, **extra):
           capture_fps=extra.pop('capture_fps', 60), stream_fps=upload, **extra)
 
 
+def test_preview_timer_active_only_for_running_relay(view):
+    """Poll fast only while needed; repeated state must not reset the window."""
+    from PyQt5.QtCore import Qt
+    timer = view._result_timer
+    assert not timer.isActive()
+    rate_state(view, 60)
+    assert not timer.isActive()
+    rate_state(view, 60, camera_on=True)
+    assert timer.isActive() and timer.interval() == 8 and timer.timerType() == Qt.PreciseTimer
+    view._fps_count = 4
+    view._apply_ui_state()
+    assert view._fps_count == 4
+    view._poll_local_result()
+    assert view._fps_count == 4  # no new result, no duplicate presentation
+    rate_state(view)
+    assert not timer.isActive()
+    rate_state(view, 60, camera_on=True)
+    assert timer.isActive() and view._fps_count == 0
+    view._on_connection_status(False, 'disconnected')
+    assert not timer.isActive() and '--' in view.receive_label.text()
+
+
 @pytest.mark.parametrize('initial', [15, 60])
 def test_direct_open_confirms_both_targets_once(view, initial):
     """Opening without Apply must not inherit the relay's preview throttle."""

@@ -1,4 +1,4 @@
-"""离线识别回归。可指定本地双目录像及 ONNX 进行真实推理、预览流畅度对照。"""
+"""离线识别回归。可用本地双目录像对比 ONNX 和 Brackish PT 的预览流畅度。"""
 
 import os
 from pathlib import Path
@@ -140,6 +140,34 @@ def test_left_overlay_only_no_recording_or_measurement_changes(view, tmp_path, m
         second.close()
 
 
+def test_unverified_pt_is_rejected_before_loading(tmp_path):
+    from stereo.detection import _brackish_bytes
+    path = tmp_path / "Brackish-v8n.pt"
+    path.write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="Brackish"):
+        _brackish_bytes(path)
+
+
+def test_both_formats_listed_and_legacy_selection_restored(tmp_path, monkeypatch):
+    from ui import detection_bar
+    from PyQt5.QtCore import QSettings
+    from PyQt5.QtWidgets import QLabel
+    monkeypatch.setattr(detection_bar, "MODEL_DIR", tmp_path)
+    for name in ("a.onnx", "b.onnx", "b.pt"):
+        (tmp_path / name).touch()
+    settings = QSettings(str(tmp_path / "weights.ini"), QSettings.IniFormat)
+    settings.setValue("stereo/detection_onnx", str(tmp_path / "b.onnx"))
+    ensure_app()
+    label = QLabel()
+    label.set_boxes = lambda _: None
+    bar = detection_bar.DetectionBar(settings, label)
+    assert bar.models.currentText() == "b.onnx"
+    bar.models.setCurrentIndex(bar.models.findText("b.pt"))
+    restored = detection_bar.DetectionBar(settings, label)
+    assert restored.models.currentText() == "b.pt"
+    assert not restored.enabled_box.isChecked() and restored.worker is None
+
+
 def test_invalid_model_does_not_stop_preview(view, tmp_path):
     bar = view.detection
     bar._select_path(tmp_path / 'missing.onnx')
@@ -201,12 +229,21 @@ def test_native_replay(view):
     view.show()
     app.processEvents()
     view.page_scroll.ensureWidgetVisible(view.video_label)
-    for mode in ("off", "Brackish-v8n", "Brackish-v8s"):
-        bar.enabled_box.setChecked(False)
+    modes = ["off", "Brackish-v8n.onnx", "Brackish-v8s.onnx"]
+    if os.getenv("GS_TEST_BRACKISH_PT"):
+        modes.extend(["Brackish-v8n.pt", "Brackish-v8s.pt", "Brackish-v8n.onnx"])
+    for mode in modes:
         if mode != "off":
-            bar._select_path(MODEL_DIR / (mode + ".onnx"))
+            bar._select_path(MODEL_DIR / mode)
             bar.enabled_box.setChecked(True)
-            wait_until(lambda: bar.device or not bar.enabled_box.isChecked(), 35)
+            assert not view.video_label.boxes
+            def ready():
+                if bar.device or not bar.enabled_box.isChecked():
+                    return True
+                view._local_result = frames[0]
+                view._render_local_result(record=True)
+                return False
+            wait_until(ready, 50)
             print("device", bar.device, bar.status.toolTip())
             if os.getenv("GS_REQUIRE_GPU"):
                 assert bar.device == "GPU", bar.status.toolTip()
@@ -242,7 +279,8 @@ def test_native_replay(view):
             if os.getenv("GS_DETECTION_OUTPUT") and view.video_label.boxes:
                 path = Path(os.environ["GS_DETECTION_OUTPUT"]) / (mode + "-end.png")
                 assert view.grab().save(str(path))
-            wait_until(lambda: not view.video_label.boxes, MAX_AGE+1)
+            if mode == modes[-1]:
+                wait_until(lambda: not view.video_label.boxes, MAX_AGE+1)
 
 
 @pytest.mark.skipif(not os.getenv("GS_DETECTION_VIDEO"), reason="可选：本机测距与推理并行负载")

@@ -15,7 +15,7 @@ from ui.numeric_inputs import NoWheelComboBox
 class DetectionBar(QWidget):
     """每次启动保持关闭，只记住选择的权重，不控制视频服务。"""
 
-    KEY = "stereo/detection_onnx"
+    KEY = "stereo/detection_weights"
 
     def __init__(self, settings, label):
         super().__init__()
@@ -35,13 +35,13 @@ class DetectionBar(QWidget):
         self.models.setAccessibleName("目标识别权重")
         self.models.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.models.setMinimumWidth(80)
-        for path in sorted(MODEL_DIR.glob("*.onnx")):
+        for path in sorted(MODEL_DIR.glob("*.onnx")) + sorted(MODEL_DIR.glob("*.pt")):
             self._select_path(path, select=False)
-        saved = settings.value(self.KEY, "", type=str)
+        saved = settings.value(self.KEY, "", type=str) or settings.value("stereo/detection_onnx", "", type=str)
         if saved:
             self._select_path(Path(saved))
         self.choose = QPushButton("选权重…")
-        self.choose.setToolTip("选择本地可信的 YOLO Detect ONNX 文件")
+        self.choose.setToolTip("选择可信的 ONNX 或已核验的 Brackish 生物模型 PT")
         self.choose.clicked.connect(self._browse)
         self.rate = NoWheelComboBox()
         self.rate.setToolTip("识别上限，与相机采集、录像和显示帧率相互独立")
@@ -80,19 +80,20 @@ class DetectionBar(QWidget):
         index = self.models.findData(str(path))
         if index < 0:
             index = self.models.count()
-            self.models.addItem(path.stem, str(path))
+            self.models.addItem(path.name, str(path))
             self.models.setItemData(index, str(path), Qt.ToolTipRole)
         if select:
             self.models.setCurrentIndex(index)
 
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择 YOLO 检测权重",
-                    self.models.currentData() or str(MODEL_DIR), "YOLO Detect (*.onnx)")
+                    self.models.currentData() or str(MODEL_DIR),
+                    "检测权重 (*.onnx *.pt);;ONNX (*.onnx);;Brackish 生物模型 (*.pt)")
         if path:
             self._select_path(Path(path))
 
     def _refresh_path(self):
-        self.models.setToolTip(self.models.currentData() or "先选择 ONNX 权重")
+        self.models.setToolTip(self.models.currentData() or "先选择 ONNX 或 Brackish PT 权重")
         self.enabled_box.setEnabled(bool(self.models.currentData()))
 
     def _changed(self):

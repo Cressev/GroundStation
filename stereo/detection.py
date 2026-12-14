@@ -1,6 +1,8 @@
-"""左目目标检测：可选 ONNX Runtime、等比填充和按类别抑制重叠框。"""
+"""左目目标检测：ONNX 或已核验的 Brackish PT，共用等比填充和去重。"""
 
 import ast
+import hashlib
+import io
 import multiprocessing
 import os
 from pathlib import Path
@@ -16,6 +18,10 @@ import numpy as np
 MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "detection"
 MAX_AGE = 0.35
 CONFIDENCE = 0.35
+BRACKISH_PT = {
+    "4ea0763f8ddded74caf177c12866c8000707320b131fd769c796cf97f19ea724": 6308650,
+    "2a96029dbbe0477e3cf6dc9f0427d0400037c884ff4d4b4573e4dfe0de86090b": 22579562,
+}
 
 
 class YoloDetector:
@@ -70,8 +76,64 @@ class YoloDetector:
         canvas = np.full((self.height, self.width, 3), 114, np.uint8)
         canvas[dy:dy+rh, dx:dx+rw] = cv2.resize(frame, (rw, rh))
         blob = cv2.dnn.blobFromImage(canvas, 1/255, swapRB=True)
-        pred = self.session.run(None, {self.input_name: blob})[0]
-        return decode(pred, self.names, dx, dy, rw, rh)
+        return decode(self._predict(blob), self.names, dx, dy, rw, rh)
+
+    def _predict(self, blob):
+        return self.session.run(None, {self.input_name: blob})[0]
+
+
+def _brackish_bytes(path):
+    """只解析核验过的两份水下生物检查点；校验后不再重开路径。"""
+    with Path(path).open("rb") as stream:
+        data = stream.read(max(BRACKISH_PT.values()) + 1)
+    if BRACKISH_PT.get(hashlib.sha256(data).hexdigest()) != len(data):
+        raise ValueError("PT 仅支持已核验的 Brackish-v8n 和 Brackish-v8s 生物模型")
+    return io.BytesIO(data)
+
+
+class BrackishDetector(YoloDetector):
+    """在推理子进程直接用 PyTorch 读已核验的生物模型，不导出中间文件。"""
+
+    def __init__(self, path):
+        data = _brackish_bytes(path)
+        runtime = MODEL_DIR.parents[1] / ".runtime"
+        vendor = runtime / "torch-vendor.txt"
+        if vendor.is_file():
+            folder = Path(vendor.read_text(encoding="utf-8-sig").strip())
+            if not folder.is_absolute() or not (folder / "torch").is_dir():
+                raise ValueError("本机 PyTorch 依赖路径不可用")
+            sys.path.insert(0, str(folder))
+        os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false",
+                          YOLO_CONFIG_DIR=str(runtime / "ultralytics"))
+        import torch
+        self.torch = torch
+        torch.set_num_threads(3)
+        checkpoint = torch.load(data, map_location="cpu", weights_only=False)
+        model = checkpoint["model"].float().eval()
+        self.width = self.height = 640
+        self.names = model.names
+        self.device = "CPU"
+        self.fallback = "PyTorch 未检测到 CUDA"
+        sample = np.zeros((640, 640, 3), np.uint8)
+        if torch.cuda.is_available():
+            try:
+                self.model = model.cuda()
+                self.device = "GPU"
+                self(sample)
+                self.fallback = ""
+                return
+            except RuntimeError as exc:
+                self.fallback = str(exc)[:240]
+                self.device = "CPU"
+        self.model = model.cpu()
+        self(sample)
+
+    def _predict(self, blob):
+        with self.torch.inference_mode():
+            image = self.torch.from_numpy(blob)
+            if self.device == "GPU":
+                image = image.cuda()
+            return self.model(image)[0].cpu().numpy()
 
 
 def decode(pred, names, dx, dy, width, height):
@@ -102,19 +164,22 @@ def decode(pred, names, dx, dy, width, height):
 
 
 def _cuda_main(pipe, path):
-    """仅子进程可见的 CUDA 依赖；不改变主进程的图像增强运行库。"""
+    """分开加载两套运行库，不改变主进程的图像增强运行库。"""
     try:
-        runtime = MODEL_DIR.parents[1] / ".runtime" / "onnx-gpu"
-        if (runtime / "onnxruntime").is_dir():
-            sys.path.insert(0, str(runtime))
-        if sys.platform == "win32":
-            default = Path(sys.prefix).parent / "yolov8/Lib/site-packages/torch/lib"
-            dll_dir = Path(os.environ.get("GS_CUDA_DLL_DIR", default))
-            if dll_dir.is_dir():
-                os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ["PATH"]
-                dll_handle = os.add_dll_directory(str(dll_dir))  # 保持到 CUDA 延迟加载完成
-        model = YoloDetector(path, cuda=True)
-        pipe.send({"device": model.device})
+        if Path(path).suffix.lower() == ".pt":
+            model = BrackishDetector(path)
+        else:
+            runtime = MODEL_DIR.parents[1] / ".runtime" / "onnx-gpu"
+            if (runtime / "onnxruntime").is_dir():
+                sys.path.insert(0, str(runtime))
+            if sys.platform == "win32":
+                default = Path(sys.prefix).parent / "yolov8/Lib/site-packages/torch/lib"
+                dll_dir = Path(os.environ.get("GS_CUDA_DLL_DIR", default))
+                if dll_dir.is_dir():
+                    os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ["PATH"]
+                    dll_handle = os.add_dll_directory(str(dll_dir))  # 保持到 CUDA 延迟加载完成
+            model = YoloDetector(path, cuda=True)
+        pipe.send({"device": model.device, "fallback": getattr(model, "fallback", "")})
         while True:
             frame = pipe.recv()
             if frame is None:
@@ -138,7 +203,9 @@ class CudaDetector:
         try:
             self.process.start()
             child.close()
-            self.device = self._read(30)["device"]
+            ready = self._read(45)
+            self.device = ready["device"]
+            self.fallback = ready["fallback"]
         except Exception:
             child.close()
             self.close()
@@ -169,6 +236,10 @@ def load_detector(path):
     """CUDA 初始化或预热失败才回退，预览仍可使用。"""
     if not Path(path).is_file():
         raise ValueError("找不到识别权重")
+    if Path(path).suffix.lower() == ".pt":
+        return CudaDetector(path)
+    if Path(path).suffix.lower() != ".onnx":
+        raise ValueError("权重格式不支持")
     try:
         return CudaDetector(path)
     except Exception as exc:

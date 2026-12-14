@@ -8,15 +8,18 @@
 | 路径 | 内容 | 生成方式 |
 |---|---|---|
 | `detection/*.onnx` | 左目 YOLO 检测权重；重开页面时扫描，也可点“选权重…”从其他目录加载 | YOLOv8/11 Detect 导出单输入、单输出、FP32、不含 NMS 的 ONNX |
+| `detection/Brackish-v8n.pt`、`detection/Brackish-v8s.pt` | 已核验的六类水下生物模型，直接用 PyTorch 推理 | 已有 Brackish 原始训练检查点，不做格式转换 |
 | `ucolor/ucolor_256.onnx.zip` | Ucolor 256×256、RGB+GDCP 双输入 ONNX 外部张量压缩包 | 运行 `ref/convert_ucolor_to_onnx.py` |
 | `ucolor/runtime/` | 解压后的 `__MODEL_PROTO.onnx` 和外部张量文件，供 ONNX Runtime 加载 | 解压上述 zip |
 
 ## 当前模型校验值
 
-左目检测的本机示例源自已有的 Brackish 水下六类模型（DetectionBench）。本机文件名和校验值如下，其他电脑可选自己的模型，不要求同名。权重来源、训练数据和许可证与地面站代码独立。
+左目检测的本机示例源自已有的 Brackish 水下六类模型（DetectionBench）。权重来源、训练数据和许可证与地面站代码独立。PT 只接受下列两份内容匹配的检查点，不依赖文件名，不加载未核验的 PT 文件。
 
 | 模型文件 | 字节数 | SHA256 |
 |---|---:|---|
+| `detection/Brackish-v8n.pt` | 6,308,650 | `4EA0763F8DDDED74CAF177C12866C8000707320B131FD769C796CF97F19EA724` |
+| `detection/Brackish-v8s.pt` | 22,579,562 | `2A96029DBBE0477E3CF6DC9F0427D0400037C884FF4D4B4573E4DFE0DE86090B` |
 | `detection/Brackish-v8n.onnx` | 12,242,561 | `743E8036A7CD40B18C47A3BB9637E6D4E3F6BBE60D67C525E2E3211392370B9B` |
 | `detection/Brackish-v8s.onnx` | 44,727,003 | `2EB0665D5B368CAC74EB4FC0C56CE67A14269E7699737A45884DDB86135C2A88` |
 | `UIEC2Net.pth` | 2,145,026 | `C839F9980F3AD99BB397B945DF6F748C0FB64C05D157D3CA853B2524BFF05AFE` |

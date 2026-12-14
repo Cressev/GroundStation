@@ -3,9 +3,12 @@
 ## 2026-12-14 双目第一视角：可选左目目标识别
 
 1. 双击本机 `GroundStation.exe`，选“双尾双目鱼”，照常连接、开启摄像头，进入“双目测距（本地）”。不需要改线、更新或重启 Pico。识别和测距各自独立，无 NPZ 时也能识别。
-2. 在“双目实时画面”上方选权重。下拉框列出 `models/detection/*.onnx`，也可以点“选权重…”选择其他目录的可信 ONNX。鼠标悬停查看完整路径。记住最后选的路径，重开地面站或断开视频后识别默认关闭。
+2. 在“双目实时画面”上方选权重。下拉框列出 `models/detection/` 里的 ONNX 和 PT，显示文件扩展名，也可点“选权重…”选择文件。鼠标悬停查看完整路径。记住最后选择并兼容旧版 ONNX 路径；重开或断开视频后识别默认关闭。
 3. 勾选“左目识别”，等加载完成。左目框显示类别和置信度；旁边是 GPU/CPU、识别 FPS 和目标数量，显示帧率仍在“状态信息”。识别上限可选 5/10/15/20/30 FPS，默认 30。建议先试本机 `Brackish-v8n`。希望接近 30 FPS 时请确认视频源本身提供 30 FPS，若暂时不需要测距可点“暂停本地测距”。右目、测距点击坐标、增强页、截图和录像不叠加识别框。
-4. 支持 YOLOv8/11 Detect 的 FP32 RGB NCHW 单图输入、单输出 `[1,4+类别数,N]`，动态边长按 640，读取模型的 `names`，无名称时显示类别编号。请在训练环境把自训权重导出为标准 ONNX（如 `yolo export model=best.pt format=onnx imgsz=640 nms=False`），不直接加载 PT、分割头、端到端输出或内置 NMS。本机 [两份水下模型](models/README.md) 不随 Git 上传；从零安装时在地面站环境补装 `python -m pip install onnxruntime==1.20.1`，OpenCV 使用项目已有 4.11 版本。
+4. ONNX 支持 YOLOv8/11 Detect 的 FP32 RGB NCHW 单图输入、单输出 `[1,4+类别数,N]`，动态边长按 640，读取模型的 `names`，无名称时显示类别编号。不支持分割头、端到端输出或内置 NMS。从零安装时在地面站环境补装 `python -m pip install onnxruntime==1.20.1`，OpenCV 使用项目已有 4.11 版本。
+5. PT 直接加载[两份已核验的 Brackish 水下生物检查点](models/README.md)，无需转换。只在子进程中读取通过 SHA256 核验的原始字节，不接受其他 PT。首次加载需几秒，换模型时会清掉旧框，不用断开视频。PT 使用 PyTorch，ONNX 使用 ONNX Runtime，二者不混用。权重和依赖不上传 Git。
+
+PT 在本机复用 PyTorch 2.5.1+cu124 和 Ultralytics 8.4.197。可选的本机配置 `.runtime/torch-vendor.txt` 是一行 UTF-8 的可信依赖目录绝对路径，目录包含 torch 和 ultralytics，只对 PT 子进程生效；没有此文件就使用当前环境。PT/ONNX 切换测试在 `tests/test_left_detection.py`，本机回放时设 `GS_TEST_BRACKISH_PT=1` 可追加两份 PT 并切回 ONNX。
 
 本机已配置 GPU。其他电脑可在项目根目录、激活 agentscope 后，对空的隔离目录运行 `python -m pip install --target .runtime/onnx-gpu --no-deps onnxruntime-gpu==1.20.2`。Windows 下子进程默认使用同级 yolov8 环境中 `Lib/site-packages/torch/lib` 的 CUDA 12、cuDNN 9；也可用 `GS_CUDA_DLL_DIR` 指定自己的 DLL 目录。隔离目录不随 Git 上传。CUDA 初始化或预热失败会回退到 CPU，悬停状态可看原因。两者均无法加载或推理报错时只关闭识别。
 

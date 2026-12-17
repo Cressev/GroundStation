@@ -21,7 +21,7 @@ from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QLineEdit, QScrollArea, QApplication, QCheckBox,
                              QSizePolicy, QActionGroup, QFormLayout, QAbstractSpinBox,
                              QToolButton)
-from PyQt5.QtCore import Qt, QSettings, QTimer, QPoint, pyqtSignal, pyqtSlot
+from PyQt5.QtCore import Qt, QEvent, QSettings, QTimer, QPoint, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QFont, QKeySequence, QIcon
 from controllers.remote_depth import RemoteParallelDepthController as ParallelDepthController
 
@@ -45,6 +45,7 @@ from controllers.remote_depth import RemoteDepthController as DepthAxisControlle
 from controllers.coordinator import ControlCoordinator
 from controllers.xbox import XboxController
 from communication.socket_client import SocketCommunication
+from communication.direct_link import DirectLink
 from communication.base import FishState, ControlCommand
 from config import (UI_CONFIG, KEYBOARD_MAPPING, FISH_IP, SOCKET_PORT,
                     DUAL_FISH_CONFIG)
@@ -87,6 +88,8 @@ class MainWindow(QMainWindow):
         self.sensor_samples = SensorSamples()
         self._fish_connection_state = "disconnected"
         self._control_armed = False
+        self._direct = DirectLink() if self.profile == 'dual2' else None
+        self._starting_heading = False
         self._single_remote_armed_seen = False
         self.axis_coordinator = None
         self._last_board_depth_state = None
@@ -113,6 +116,8 @@ class MainWindow(QMainWindow):
         # 数据更新定时器
         self.data_timer = QTimer()
         self.data_timer.timeout.connect(self._update_data)
+        if self._direct:
+            self.data_timer.timeout.connect(self._check_direct_link)
         
         # 连接时间更新定时器
         self.connection_timer = QTimer()
@@ -751,6 +756,10 @@ class MainWindow(QMainWindow):
         if widget.property('integrated_axis_prepared'):
             return
         widget.setProperty('integrated_axis_prepared', True)
+        for editor in widget.findChildren(QAbstractSpinBox) + widget.findChildren(QComboBox):
+            editor.installEventFilter(self)
+            if isinstance(editor, QAbstractSpinBox):
+                editor.lineEdit().installEventFilter(self)
         compact = bool(widget.property('compact_parameter_view'))
         widget.setMinimumWidth(0)
         widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -1147,6 +1156,8 @@ class MainWindow(QMainWindow):
         self._refresh_network_label()
         connected = state == "connected"
         if not connected:
+            if self._direct:
+                self._direct = DirectLink()
             self._profile_verified = self.profile not in ('dual1', 'dual2')
             self._profile_warning = False
             self._pending_endpoint = None
@@ -1160,6 +1171,11 @@ class MainWindow(QMainWindow):
             self._control_armed = self.axis_coordinator.heading_enabled
             self._set_control_checkbox(self._control_armed)
             depth_enabled = self.axis_coordinator.depth_enabled
+            if not self._control_armed:
+                self._pressed_keys.clear()
+                self.key_status_label.setText('当前按键：无')
+                if not depth_enabled and self._direct:
+                    self._direct.stop()
             if not connected or self.tail_trim.source not in (None, self.communication):
                 self.tail_trim.reset()
             self._sync_tail_trim()
@@ -1211,6 +1227,8 @@ class MainWindow(QMainWindow):
         """幂等地启用/停用当前控制器，停用前优先发安全停止帧。"""
         if armed and (not self._profile_verified or (self.axis_coordinator is not None and self.tail_trim.pending)):
             return False
+        if armed and self._direct and not self._direct_ready():
+            return False
         if not armed and hasattr(self, '_pressed_keys'):
             self._pressed_keys.clear()
             self.key_status_label.setText('当前按键：无')
@@ -1218,16 +1236,23 @@ class MainWindow(QMainWindow):
             self.axis_coordinator.set_connected(bool(self._fish_connection_state == 'connected'
                 and self.communication and self.communication.connected))
             previous = self.axis_coordinator.heading_enabled
-            result = self.axis_coordinator.set_heading_enabled(armed, send=send_stop)
+            arm = getattr(self.communication, 'send_control_arm', None)
+            self._starting_heading = bool(self._direct and armed and not previous and callable(arm))
+            try:
+                result = self.axis_coordinator.set_heading_enabled(armed, send=send_stop)
+            finally:
+                self._starting_heading = False
             if result and armed and not previous:
-                arm = getattr(self.communication, 'send_control_arm', None)
-                if callable(arm):
+                if self._direct and self.axis_coordinator.depth_enabled:
+                    self.axis_coordinator._publish(force=True)
+                elif callable(arm):
                     if not arm():
                         self.axis_coordinator.set_heading_enabled(False, send=False)
                         self._log_message('控制重新启动请求发送失败，航向控制未启用')
                         result = False
                     else:
-                        # 初始安全帧可能在板端仍锁存时被拒绝，重启后重发当前组合。
+                        if self._direct:
+                            self._direct.arm(time.monotonic())
                         self.axis_coordinator._publish(force=True)
             self._apply_main_ui_state()
             return result
@@ -1275,15 +1300,20 @@ class MainWindow(QMainWindow):
         """Independently start/stop depth PID without arming or changing heading control."""
         if self.axis_coordinator is None or (armed and (not self._profile_verified or self.tail_trim.pending)):
             return False
+        if armed and self._direct and not self._direct_ready():
+            return False
         self.axis_coordinator.set_connected(bool(self._fish_connection_state == 'connected'
             and self.communication and self.communication.connected))
         previous = self.axis_coordinator.depth_enabled
-        if armed and not previous and self.axis_coordinator.connected:
+        if (armed and not previous and self.axis_coordinator.connected and
+                not (self._direct and self.axis_coordinator.heading_enabled)):
             arm = getattr(self.communication, 'send_control_arm', None)
             if callable(arm) and not arm():
                 self._log_message('控制重新启动请求发送失败，深度控制未启用')
                 self._apply_main_ui_state()
                 return False
+            if self._direct and callable(arm):
+                self._direct.arm(time.monotonic())
         result = self.axis_coordinator.set_depth_enabled(armed)
         self._apply_main_ui_state()
         if result and previous != self.axis_coordinator.depth_enabled:
@@ -1341,7 +1371,7 @@ class MainWindow(QMainWindow):
 
     def _on_axes_command(self, command):
         """Send only the coordinator's whole-frame snapshot; no independent source can send."""
-        if not self._profile_verified:
+        if not self._profile_verified or self._starting_heading:
             return
         if self.profile == 'dual1' and hasattr(command, 'tail_turn'):
             del command.tail_turn
@@ -1355,6 +1385,8 @@ class MainWindow(QMainWindow):
             try:
                 if not self.communication.send_control_command(command):
                     self._log_message('组合控制指令发送失败')
+                elif self._direct and (self.axis_coordinator.heading_enabled or self.axis_coordinator.depth_enabled):
+                    self._direct.sent(time.monotonic())
             except Exception as exc:
                 self._log_message(f'组合控制指令发送异常: {exc}')
 
@@ -1592,6 +1624,38 @@ class MainWindow(QMainWindow):
         from copy import deepcopy
         self.board_state_signal.emit(source, deepcopy(state), time.monotonic())
 
+    def _direct_ready(self):
+        """禁止在已知状态超时后再次启控，直到新状态到达。"""
+        reason = self._direct.check(time.monotonic())
+        if not reason:
+            return True
+        if self.axis_coordinator.heading_enabled or self.axis_coordinator.depth_enabled:
+            self._direct_fault(reason)
+        else:
+            self._apply_main_ui_state()
+            self._on_controller_status_changed(reason + '，暂不启控，请等待状态恢复')
+        return False
+
+    def _check_direct_link(self, now=None):
+        """周期检查只撤销本地启控，不自动解锁、重连或重放。"""
+        c = self.axis_coordinator
+        if self._direct and (c.heading_enabled or c.depth_enabled):
+            reason = self._direct.check(time.monotonic() if now is None else now)
+            if reason:
+                self._direct_fault(reason)
+
+    def _direct_fault(self, reason):
+        """只请求当前所有者可执行的 stop，不给其他客户端发送全局急停。"""
+        self._direct.stop(fault=True)
+        self._stop_all_controls(send_stop=False)
+        self._depth_handover_session = None
+        stop = getattr(self.communication, 'send_control_stop', None)
+        sent = callable(stop) and stop()
+        message = (f'{reason}；本机已停控，' + ('已请求停止' if sent else '停止请求未发出') +
+                   '，未确认实体停机。检查安全及连接后请手动重新启控')
+        self._log_message(message)
+        self.status_bar.showMessage(message)
+
     @pyqtSlot(object, object, float)
     def _handle_board_state(self, source, state, received_at):
         """Consume only the current connection's telemetry, exclusively on the GUI thread."""
@@ -1618,6 +1682,13 @@ class MainWindow(QMainWindow):
                     self._connect_dual_services(endpoint[0])
                 self._apply_main_ui_state()
             if self.profile == 'dual2' and 'tail_trim' in state:
+                c = self.axis_coordinator
+                prior = self._direct.epoch
+                reason = self._direct.observe(state, received_at, c.heading_enabled or c.depth_enabled)
+                if reason:
+                    self._direct_fault(reason)
+                elif prior != self._direct.epoch:
+                    self._log_message(f'控制桥代数 {self._direct.epoch}，发布计数 {self._direct.count}（非 PWM 反馈）')
                 self.tail_trim.readback(source, state['tail_trim'],
                                         self.controllers['keyboard'].get_base_bias())
         self.restart.last_state = (source, state, received_at)
@@ -1736,7 +1807,8 @@ class MainWindow(QMainWindow):
                 self.restart.refresh()
                 self.status_bar.showMessage("连接已断开")
                 self._apply_main_ui_state()
-                self._log_message("机器鱼连接已断开")
+                reason = getattr(source, 'failure_reason', '')
+                self._log_message("机器鱼连接已断开" + (f'：{reason}' if reason else ''))
         except Exception as e:
             print(f"处理连接状态变化异常: {e}")
     
@@ -1936,11 +2008,28 @@ class MainWindow(QMainWindow):
                          "版本: 1.0\n"
                          "作者: 开发团队")
     
+    def eventFilter(self, watched, event):
+        """控制区数字框和下拉框不吞运动键；自由文本、快捷键和弹出菜单不接管。"""
+        if (event.type() in (QEvent.KeyPress, QEvent.KeyRelease) and self._control_armed
+                and isinstance(self.current_controller, KeyboardController)
+                and not event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+                and QApplication.activePopupWidget() is None
+                and event.key() in (Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D, Qt.Key_Q, Qt.Key_E, Qt.Key_Space)):
+            if event.type() == QEvent.KeyPress:
+                self.keyPressEvent(event)
+            else:
+                self.keyReleaseEvent(event)
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
     def _normalize_key(self, event) -> str:
         """按键事件转控制键名
         方向键保留大小写: 小写w/a/d=慢速, 大写W/A/D(Shift或大写锁)=快速;
         其余键统一转大写; 无文本键(Space/方向键)用键值映射
         """
+        if event.key() == Qt.Key_Space:
+            return "Space"
         if event.key() == Qt.Key_S and event.modifiers() & Qt.ControlModifier:
             return ''
         raw = event.text()
@@ -1966,6 +2055,9 @@ class MainWindow(QMainWindow):
 
             if key_text:
                 # 更新控制器
+                if (self._direct and not event.isAutoRepeat() and
+                        key_text in ('w','a','d','W','A','D','S','Space','Q','E')):
+                    self._log_message(f'键盘输入 {key_text}，控制桥最近发布计数 {self._direct.count}')
                 self.current_controller.handle_key_press(key_text)
                 # 更新按键状态显示(状态面板统一用大写键名)
                 self.keyboard_status_widget.update_key_state(key_text.upper(), True)

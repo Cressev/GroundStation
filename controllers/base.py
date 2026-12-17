@@ -811,7 +811,8 @@ class KeyboardController(ControllerBase):
             use_set_kappa = self._motion_state.endswith("left")
             if turn_direction < 0:
                 use_set_kappa = not use_set_kappa
-            self._current_command.tail_kappa = kappa if use_set_kappa else 1.0 - kappa
+            # 1 - 0.900 的二进制结果略小于 0.1，会被组合器和控制桥拒收。
+            self._current_command.tail_kappa = kappa if use_set_kappa else round(1.0 - kappa, 3)
 
         if experiment is not None and experiment["stage"] == "turn":
             if experiment["kind"] == "bias":
@@ -853,9 +854,9 @@ class KeyboardController(ControllerBase):
         
         # 只在命令变化时发送（避免静止时持续发送）
         current_cmd_tuple = (
-            round(self._current_command.tail_frequency, 2),
-            round(self._current_command.tail_amplitude, 2), 
-            round(self._current_command.tail_offset, 2),
+            round(self._current_command.tail_frequency, 3),
+            round(self._current_command.tail_amplitude, 3),
+            round(self._current_command.tail_offset, 3),
             round(self._current_command.tail_phase_diff, 3),
             round(self._current_command.tail_kappa, 3),
             self._pec_angle

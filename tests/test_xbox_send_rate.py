@@ -123,6 +123,7 @@ def test_ui_heading_rearm_precedes_latest_snapshot_replay():
     coord._publish = lambda force=False: order.append('replay')
     transport = SimpleNamespace(connected=True, send_control_arm=lambda: order.append('arm') or True)
     window = SimpleNamespace(axis_coordinator=coord, _fish_connection_state='connected',
+                             _profile_verified=True, tail_trim=SimpleNamespace(pending=None), _direct=None,
                              communication=transport, _apply_main_ui_state=lambda: None,
                              _log_message=lambda message: None)
     assert MainWindow._set_control_armed(window, True)

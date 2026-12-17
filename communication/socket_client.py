@@ -55,6 +55,8 @@ class SocketCommunication(FishCommunicationInterface):
         self._heartbeat_callback: Optional[Callable[[int], None]] = None
         self._hb_seq = 0
         self._send_lock = threading.Lock()
+        self._failure_lock = threading.Lock()
+        self.failure_reason = ''
 
         # 接收缓冲区
         self._recv_buffer = ""
@@ -119,6 +121,27 @@ class SocketCommunication(FishCommunicationInterface):
             print(f"断开连接异常: {e}")
             return False
     
+    def _transport_failed(self, reason):
+        """收发任一方向故障均结束本连接；不能让另一个线程继续续命。"""
+        with self._failure_lock:
+            if self._stop_event.is_set() or not self._connected:
+                return
+            self.failure_reason = reason
+            self._connected = False
+            self._stop_event.set()
+            sock = self.socket
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._connection_callback:
+            self._connection_callback(False)
+
     def send_control_command(self, command: ControlCommand) -> bool:
         """发送控制命令"""
         if not self._connected or not self.socket:
@@ -148,6 +171,7 @@ class SocketCommunication(FishCommunicationInterface):
             
         except Exception as e:
             print(f"发送控制命令失败: {e}")
+            self._transport_failed(f'控制发送失败：{e}')
             return False
     
     def get_fish_state(self) -> Optional[FishState]:
@@ -171,7 +195,10 @@ class SocketCommunication(FishCommunicationInterface):
             with self._send_lock:
                 self.socket.sendall(payload)
             return True
-        except (OSError, ValueError, TypeError):
+        except OSError as exc:
+            self._transport_failed(f'设置发送失败：{exc}')
+            return False
+        except (ValueError, TypeError):
             return False
 
     def _send_control_event(self, event_type):
@@ -183,7 +210,10 @@ class SocketCommunication(FishCommunicationInterface):
             with self._send_lock:
                 self.socket.sendall(payload)
             return True
-        except (OSError, ValueError, TypeError):
+        except OSError as exc:
+            self._transport_failed(f'控制事件发送失败：{exc}')
+            return False
+        except (ValueError, TypeError):
             return False
 
     def send_emergency_stop(self):
@@ -231,8 +261,9 @@ class SocketCommunication(FishCommunicationInterface):
                 self._hb_seq += 1
                 if self._heartbeat_callback:
                     self._heartbeat_callback(self._hb_seq)  # 真实发出后才触发（UI 呼吸灯）
-            except Exception:
-                break  # 发送失败=连接已死，交给接收线程走断线回调
+            except Exception as exc:
+                self._transport_failed(f'心跳线程失败：{exc}')
+                break
             time.sleep(0.5)
 
     def _receive_loop(self):
@@ -244,9 +275,7 @@ class SocketCommunication(FishCommunicationInterface):
                 if not data:
                     # 连接断开
                     print("服务器连接断开")
-                    self._connected = False
-                    if self._connection_callback:
-                        self._connection_callback(False)
+                    self._transport_failed('服务器关闭连接')
                     break
                 
                 # 解码并添加到缓冲区
@@ -263,9 +292,7 @@ class SocketCommunication(FishCommunicationInterface):
             except Exception as e:
                 if not self._stop_event.is_set():
                     print(f"接收数据异常: {e}")
-                    self._connected = False
-                    if self._connection_callback:
-                        self._connection_callback(False)
+                    self._transport_failed(f'接收数据异常：{e}')
                 break
     
     def _sensor_identity(self, data, previous=None):

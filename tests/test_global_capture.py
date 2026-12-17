@@ -190,6 +190,27 @@ def test_station_uses_its_own_camera_kit(tmp_path, monkeypatch):
     assert widget.python == kit / "运行环境" / "python.exe"
 
 
+def test_portable_first_scan_creates_only_missing_files(tmp_path):
+    ensure_app()
+    page = GlobalCapturePage(kit=tmp_path)
+    page.base.mkdir()
+    template = Path(__file__).resolve().parents[1] / "相机采集" / "程序" / "camera_config.example.json"
+    page.config.with_name(template.name).write_bytes(template.read_bytes())
+    page._launch = Mock()
+    page.scan()
+    page._launch.assert_called_once_with("scan", {})
+    assert page.config.read_bytes() == template.read_bytes()
+    assert Path(page.output.text()) == tmp_path / "录像"
+    assert (tmp_path / "录像").is_dir() and (tmp_path / "标定结果").is_dir()
+    custom = json.loads(page.config.read_text(encoding="utf-8"))
+    custom["output_directory"] = "另存"
+    custom["daheng_profiles"] = {"demo": {"gain_db": 10}}
+    page.config.write_text(json.dumps(custom), encoding="utf-8")
+    page.scan()
+    assert json.loads(page.config.read_text(encoding="utf-8")) == custom
+    assert page.output.text() == str(tmp_path / "另存")
+
+
 def test_local_output_folder_preserves_settings(page, tmp_path, monkeypatch):
     page.config.write_text('{"global_fps": 30, "output_directory": "old"}', encoding="utf-8")
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))

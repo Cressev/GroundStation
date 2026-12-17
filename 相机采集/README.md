@@ -1,12 +1,41 @@
-# 全局标定和录像
+# 全局标定和录像 · Windows 64 位便携版
 
-Windows 桌面地面站从当前目录加载采集模块。地面站中打开“全局标定和录像”，也可以单独运行本目录下的「启动采集界面.bat」。
+## 换电脑使用
 
-## 首次配置
+1. 从 GitHub 选择本分支的 **Code → Download ZIP**，把压缩包完整解压到当前用户可以写入的目录，例如 `C:\Fish`。也可以只复制完整的「相机采集」文件夹。
+2. 双击本目录的 **启动采集界面.bat**。无需联网下载依赖，也无需另装 Python 或 Conda。启动前请勿单独移动 BAT 或把它留在 ZIP 里运行。
+3. 首次运行会从示例创建「程序\camera_config.json」以及「录像」「标定结果」目录。已有配置会保留。换电脑后如果配置中的旧路径不存在，请在界面重新选择录像文件夹。
+4. 接好相机，点「刷新相机」。请先短录并检查画面、实际帧率和保存位置，再开始实验。
 
-已有独立采集环境的电脑可以继续使用本机的运行环境、标定依赖和设备配置。仓库只包含采集源码和配置示例。请勿覆盖已有的 camera_config.json。
+如果已配置好主地面站，也可以从「全局标定和录像」进入。该页面与 BAT 共用本目录的相机运行库和配置。便携环境只覆盖相机采集，主地面站的 PyQt5 等依赖按仓库根目录说明配置。请勿同时打开两处预览占用同一台相机。
 
-在新电脑上，先将 64 位 Python 3.11 安装到本目录的「运行环境」，包含 Tcl/Tk。将 32 位 Python 3.11 嵌入式发行包解压至「程序\_python32」。在本目录打开 PowerShell，运行以下命令。
+## 硬件软件
+
+- 使用大恒相机时，请在目标机安装 Galaxy SDK、对应驱动和 Python 示例 gxipy。安装到厂商默认位置后，先用 Galaxy Viewer 确认能出图，设置连续采集并关闭触发，再关闭设备释放占用。未安装 SDK 时仍可打开采集窗口和使用其他相机。
+- 大恒标定支持内参。地面站页面可按序列号保存曝光、增益与白平衡。DEMO_CAMERA_1、DEMO_CAMERA_2 为示例编号。
+- 全局相机按 LRCP 0G05B10 检测，使用 2592 × 1944 MJPG，支持内外参标定。
+- 高速 Cube4 依赖原厂 MotionBLITZ 及对应驱动。多路录像采用软件联动，不保证硬件曝光同步。
+
+## 随包组件
+
+| 目录 | 用途 |
+| --- | --- |
+| 运行环境 | CPython 3.11 x64、Tcl/Tk、Pillow |
+| 标定依赖 | NumPy、OpenCV |
+| 程序\_python32、程序\_ui_deps32 | 32 位 CPython、pywinauto、pywin32、comtypes、six |
+| 程序\_deps | imageio-ffmpeg 和 FFmpeg 7.1 可执行文件 |
+| 程序\_daheng_av | PyAV 15.1 和视频编解码依赖 |
+
+保留各组件随附的许可证。FFmpeg 可执行文件来自 [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) 的 Windows 发行包，使用 [Gyan](https://www.gyan.dev/ffmpeg/builds/) 7.1 essentials 构建。参阅 [FFmpeg 7.1 源码](https://github.com/FFmpeg/FFmpeg/tree/n7.1)、[PyAV 源码及构建说明](https://github.com/PyAV-Org/PyAV/tree/v15.1.0) 和随附的 [GPL v3](GPL-3.0.txt)。
+
+## 自检和维护
+
+在本目录打开命令提示符，运行 `启动采集界面.bat --self-test`。显示“界面初始化成功”表示可以加载界面，此操作不会打开设备。如果文件被移走，请重新完整解压。以下内容仅供需要手动重建运行环境的维护者参考。
+
+
+手动重建请在空目录中进行，保留原有的 camera_config.json。
+
+手动重建时，先将 64 位 Python 3.11 安装到本目录的「运行环境」，包含 Tcl/Tk。将 32 位 Python 3.11 嵌入式发行包解压至「程序\_python32」。在本目录打开 PowerShell，运行以下命令。
 
 ~~~powershell
 if (!(Test-Path -LiteralPath '.\程序\camera_config.json')) {
@@ -33,10 +62,3 @@ python311.zip
 ..\_ui_deps32\pywin32_system32
 import site
 ~~~
-
-## 设备
-
-- 大恒相机需要安装 Galaxy SDK 和 Python 示例 gxipy。使用前在 Galaxy Viewer 中关闭设备，设为连续采集、关闭触发。点“刷新相机”后选择设备，按现场光照设置曝光、增益和白平衡，应用后按序列号保存在本机。源码中的 DEMO_CAMERA_1、DEMO_CAMERA_2 为示例编号。
-- 全局相机按 LRCP 0G05B10 检测，采用 2592 × 1944 MJPG。大恒只做内参标定，全局相机支持内外参标定。
-- Cube4 依赖 MotionBLITZ。录制前请核对相机参数、录制时长及剩余空间。多路采用软件联动，不保证曝光同步。
-- 默认目录为「录像」和「标定结果」。本机设备配置、运行库和实验数据均不纳入版本管理。

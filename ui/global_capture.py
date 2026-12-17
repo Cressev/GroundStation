@@ -348,6 +348,8 @@ class GlobalCapturePage(QScrollArea):
         if self.mode:
             return
         try:
+            from 相机采集.程序.capture_setup import prepare_capture
+            prepare_capture(self.kit)
             config = json.loads(self.config.read_text(encoding="utf-8-sig"))
             self.saved = config.get("global_devices", [])
             self.profiles = config.get("daheng_profiles", {})
@@ -359,7 +361,7 @@ class GlobalCapturePage(QScrollArea):
             self.info.setText(f"全局 {w} × {h} · {config['global_fps']} fps    "
                               f"Cube4 {high['fps']} fps，机内缓存约 {high['max_record_seconds']} 秒。"
                               "各路软件联动，曝光未硬件同步。")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
             self._message(f"无法读取采集配置，请检查 {self.config}。{exc}")
             return
         self._message("正在检测相机…")
@@ -481,6 +483,8 @@ class GlobalCapturePage(QScrollArea):
         env.insert("PYTHONIOENCODING", "utf-8")
         env.remove("PYTHONHOME")
         env.remove("PYTHONPATH")
+        env.insert("PYTHONNOUSERSITE", "1")
+        env.insert("PYTHONDONTWRITEBYTECODE", "1")
         proc.setProcessEnvironment(env)
         proc.setWorkingDirectory(str(self.base))
         proc.setProcessChannelMode(QProcess.MergedChannels)

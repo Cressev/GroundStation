@@ -1,0 +1,8 @@
+运行环境/** -text -diff linguist-vendored
+标定依赖/** -text -diff linguist-vendored
+程序/_deps/** -text -diff linguist-vendored
+程序/_ui_deps32/** -text -diff linguist-vendored
+程序/_daheng_av/** -text -diff linguist-vendored
+程序/_python32/** -text -diff linguist-vendored
+*.bat -text whitespace=cr-at-eol
+GPL-3.0.txt -text -diff

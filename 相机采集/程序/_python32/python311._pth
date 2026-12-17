@@ -1,0 +1,9 @@
+python311.zip
+.
+..
+..\_ui_deps32
+..\_ui_deps32\win32
+..\_ui_deps32\win32\lib
+..\_ui_deps32\pythonwin
+..\_ui_deps32\pywin32_system32
+import site

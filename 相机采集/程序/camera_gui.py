@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 import record_cameras as rec
+from capture_setup import prepare_capture
 from preview_streams import Preview, RecordingPreview
 import daheng_bridge
 from preview_zoom import ZoomView
@@ -46,7 +47,8 @@ class CameraApp:
         self.status = tk.StringVar(value='请刷新设备，并勾选需要采集的相机')
         self.seconds = tk.StringVar(value='16.4')
         self.group_label = tk.StringVar(value='')
-        config = json.loads((rec.BASE/'camera_config.json').read_text(encoding='utf-8'))
+        prepare_capture(rec.PROJECT)
+        config = json.loads((rec.BASE/'camera_config.json').read_text(encoding='utf-8-sig'))
         self.output_directory = tk.StringVar(value=str((rec.PROJECT / config.get('output_directory', 'Videos')).resolve()))
         frame = ttk.Frame(root, padding=8)
         frame.pack(fill='both', expand=True)

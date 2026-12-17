@@ -1,5 +1,6 @@
 """Timed open-loop straight-and-turn experiments for the dual-tail fish."""
 
+import json
 import math
 import time
 
@@ -8,15 +9,16 @@ from PyQt5.QtWidgets import (QGridLayout, QGroupBox, QLabel, QPushButton,
                              QVBoxLayout, QWidget)
 
 from config import CONTROL_LIMITS
-from controllers.base import ControllerBase
+from controllers.base import ControllerBase, write_control_parameters
 from ui.numeric_inputs import NoWheelDoubleSpinBox
 
 
 class AutonomousController(ControllerBase):
     """A separate heading source; this does not perform obstacle avoidance."""
 
-    def __init__(self, time_source=None):
+    def __init__(self, time_source=None, params_path=None):
         super().__init__()
+        self._params_path = params_path
         self._clock = time_source or time.monotonic
         self._control_widget = None
         self._timer = QTimer(self)
@@ -67,12 +69,23 @@ class AutonomousController(ControllerBase):
             ('straight', '直游时长', 0, 300, 1, ' s'),
             ('turn', '转弯时长', 0, 300, 10, ' s'),
         )
+        saved = {}
+        if self._params_path and self._params_path.is_file():
+            try:
+                data = json.loads(self._params_path.read_text(encoding='utf-8-sig'))
+                if isinstance(data, dict):
+                    saved = data
+            except (ValueError, OSError) as exc:
+                self.status_changed.emit(f'自主参数读取失败：{exc}')
         for row, (key, label, lo, hi, value, suffix) in enumerate(fields):
             spin = NoWheelDoubleSpinBox()
             spin.setDecimals(3)
             spin.setRange(lo, hi)
             spin.setSingleStep(.1 if key in ('straight', 'turn', 'frequency') else .01)
-            spin.setValue(value)
+            previous = saved.get(key)
+            spin.setValue(previous if type(previous) in (int, float) and lo <= previous <= hi else value)
+            if self._params_path:
+                spin.editingFinished.connect(self._save_settings)
             spin.setSuffix(suffix)
             self._inputs[key] = spin
             grid.addWidget(QLabel(label), row, 0)
@@ -100,6 +113,14 @@ class AutonomousController(ControllerBase):
         self._control_widget = widget
         return widget
 
+    def _save_settings(self):
+        """只持久化输入值；不保存实验进度或启停状态。"""
+        if self._params_path:
+            try:
+                write_control_parameters(self._params_path, {k: s.value() for k, s in self._inputs.items()})
+            except OSError as exc:
+                self.status_changed.emit(f'自主参数保存失败：{exc}')
+
     def _set_status(self, message):
         if hasattr(self, '_status_label'):
             self._status_label.setText('实验状态：' + message)
@@ -116,6 +137,7 @@ class AutonomousController(ControllerBase):
         if p['frequency'] <= 0 or p['amplitude'] <= 0 or p['straight'] + p['turn'] <= 0:
             self.status_changed.emit('频率和幅值必须大于零，直游与转弯时长不能同时为零')
             return False
+        self._save_settings()
         self._base_bias = p['base_bias']
         self._run = {'params': p, 'started': self._clock(), 'stage': None}
         self._last_sent = None

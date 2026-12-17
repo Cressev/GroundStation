@@ -451,10 +451,11 @@ class XboxController(ControllerBase):
 
     emergency_stop_requested = pyqtSignal(str)
 
-    def __init__(self, backend=None, time_source=None):
+    def __init__(self, backend=None, time_source=None, params_path=None):
         """创建控制器；backend 可在测试中注入。"""
         super().__init__()
         self._backend = backend or XInputBackend()
+        self._params_path = params_path or PARAMS_FILE
         self._time_source = time_source or time.monotonic
         self._parameters = self._load_saved_parameters()
         self._model = XboxControlModel(self._parameters)
@@ -556,7 +557,7 @@ class XboxController(ControllerBase):
         """读取持久化参数，缺失或损坏时使用安全默认值。"""
         parameters = dict(XBOX_CONTROL_DEFAULTS)
         try:
-            with open(PARAMS_FILE, "r", encoding="utf-8") as file:
+            with open(self._params_path, "r", encoding="utf-8") as file:
                 saved = json.load(file)
             for key in parameters:
                 if key in saved:
@@ -568,7 +569,7 @@ class XboxController(ControllerBase):
     def _save_parameters(self):
         """以 UTF-8 保存当前 Xbox 参数。"""
         try:
-            write_control_parameters(PARAMS_FILE, self._parameters)
+            write_control_parameters(self._params_path, self._parameters)
             return True
         except (OSError, ValueError) as error:
             self.status_changed.emit(f"Xbox 参数已应用，但保存失败: {error}")

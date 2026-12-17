@@ -9,6 +9,10 @@ import time
 
 
 PICO_LAUNCH = '/root/catkin_ws/src/pico_stereo/launch/dual_fish_bringup.launch.py'
+DIRECT_LAUNCHES = {
+    f'/root/{name}/src/pico_stereo/launch/dual_fish_bringup.launch.py': f'/root/{name}'
+    for name in ('fish-pwm', 'fish-pwm-pair', 'fish-pwm-trim')
+}
 SINGLE_REF = '/home/orangepi/groundstation_server/single_fish_server/ref/'
 
 
@@ -61,11 +65,23 @@ def service_plan(pid, variant):
     owner = parent(pid)
     if variant == 'dual':
         args = argv(owner)
-        require(args[:4] == ['/usr/bin/python3', '/opt/ros/humble/bin/ros2', 'launch', PICO_LAUNCH]
-                and Path(PICO_LAUNCH).is_file(), '未识别双关节启动入口')
+        require(len(args) >= 4 and args[:3] == ['/usr/bin/python3', '/opt/ros/humble/bin/ros2', 'launch']
+                and (args[3] == PICO_LAUNCH or args[3] in DIRECT_LAUNCHES)
+                and Path(args[3]).is_file(), '未识别双关节启动入口')
         proc = Path('/proc', str(owner))
         env = dict(item.split('=', 1) for item in (proc/'environ').read_text().split('\0') if item)
-        return owner, signal.SIGINT, args, env, os.readlink(proc/'cwd'), '/root/dual_fish_bringup.log'
+        cwd = os.readlink(proc/'cwd')
+        if args[3] in DIRECT_LAUNCHES:
+            root = DIRECT_LAUNCHES[args[3]]
+            require(cwd == root and env.get('ROS_DOMAIN_ID') == '42'
+                    and env.get('ROS_LOCALHOST_ONLY') == '1'
+                    and env.get('COLCON_PREFIX_PATH', '').split(':')[0] == root+'/install',
+                    '直驱工作区与运行环境不匹配')
+            entry = root+'/src/pico_stereo/scripts/start_dual_fish.sh'
+            require(Path(entry).is_file(), '未找到直驱启动脚本')
+            # 服务重启仍走同版入口的单实例锁和 PWM 占用检查，保留原启动参数。
+            args = ['/bin/bash', entry, *args[4:]]
+        return owner, signal.SIGINT, args, env, cwd, '/root/dual_fish_bringup.log'
     owner = parent(owner)
     require(argv(owner) == ['/usr/bin/python3', SINGLE_REF+'run_service.py']
             and Path(SINGLE_REF+'start_server.sh').is_file(), '未识别单关节启动入口')
@@ -100,6 +116,9 @@ def execute(variant, action, peers):
             subprocess.Popen(args, env=env, cwd=cwd, start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=output, stderr=output)
     else:
+        service_plan(pid, variant)
+        require(listener(variant) == (pid, identity), '服务已切换')
+        check_clients(pid, peers)
         command = ['/sbin/reboot']
         if os.geteuid() != 0:
             command = ['sudo', '-n'] + command

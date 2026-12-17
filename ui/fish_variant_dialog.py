@@ -20,13 +20,14 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont
 
 from config import FISH_VARIANTS
+from ui.numeric_inputs import NoWheelComboBox
 
 
 class FishVariantDialog(QDialog):
     """机器鱼版本选择对话框。
 
-    exec_() 返回所选变体键名（FISH_VARIANTS 的 key）；
-    用户关闭对话框（Esc/右上角）时返回空字符串，主程序直接退出。
+    接受后 selected_variant 为 dual1、dual2 或 single；
+    用户关闭对话框（Esc/右上角）时保持空字符串，主程序直接退出。
     """
 
     def __init__(self, parent=None):
@@ -50,21 +51,25 @@ class FishVariantDialog(QDialog):
         layout.addWidget(hint)
 
         # 双尾双目鱼卡片
-        dual_group = QGroupBox("双尾双目鱼（当前主攻）")
+        dual_group = QGroupBox("双关节双目鱼")
         dual_layout = QVBoxLayout(dual_group)
         dual_desc = QLabel(FISH_VARIANTS["dual"]["description"] +
                            "\n机载: pico RK3588S + ROS2 Humble"
-                           "\n视频: 双目校正画布 + 点击测距"
-                           "\n控制: TCP 控制桥 -> 串口桥 -> STM32")
+                           "\n视频: 双目校正画布 + 点击测距")
         dual_desc.setWordWrap(True)
         dual_layout.addWidget(dual_desc)
-        self.dual_button = QPushButton(FISH_VARIANTS["dual"]["name"])
+        self.dual_profile = NoWheelComboBox()
+        self.dual_profile.addItem("双目鱼 1 · STM32 驱动 · 共用偏置", "dual1")
+        self.dual_profile.addItem("双目鱼 2 · Pico 直驱 · 双偏置", "dual2")
+        self.dual_profile.setMinimumHeight(32)
+        dual_layout.addWidget(self.dual_profile)
+        self.dual_button = QPushButton("进入双关节控制")
         self.dual_button.setMinimumHeight(44)
         self.dual_button.setStyleSheet(
             "QPushButton {background-color: #2d8cf0; color: white; "
             "font-weight: bold; font-size: 14px; border-radius: 6px;}"
             "QPushButton:hover {background-color: #5cadff;}")
-        self.dual_button.clicked.connect(lambda: self._select("dual"))
+        self.dual_button.clicked.connect(lambda: self._select(self.dual_profile.currentData()))
         dual_layout.addWidget(self.dual_button)
         layout.addWidget(dual_group)
 

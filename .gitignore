@@ -33,3 +33,6 @@ keyboard_params_single.json
 keyboard_params_dual.json
 keyboard_params*_experiment.json
 .keyboard_params_*.tmp
+# 双目鱼 1、2 的本机独立连接、控制、实验与零点
+*_dual[12].json
+.*_dual[12]_*.tmp

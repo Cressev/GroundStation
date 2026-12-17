@@ -83,6 +83,10 @@ class RestartMenu(QObject):
         if w._control_armed or (hub and (hub.heading_enabled or hub.depth_enabled)):
             return '请先停止航向和深度控制'
         if w.variant == 'dual':
+            if not local and not w._profile_verified:
+                return '请先核对鱼号及板端驱动'
+            if w.tail_trim.pending:
+                return '请等待尾关节偏置写入完成'
             if (w.video_widget.recording or w.video_widget.board_rec_on or w.video_widget._record_finalizing or
                     w.top_camera_widget.recording or w.top_camera_widget.record_worker is not None or
                     w.depth_panel.recording):

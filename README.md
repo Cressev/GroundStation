@@ -1,17 +1,28 @@
 ﻿# 机器鱼地面站 GroundStation（PyQt5）
 
-## 2026-12-17 双尾鱼：独立校准前后尾关节
+## 2026-12-17 启动选鱼、各自保存参数与双尾标定
 
-**单节试位**：确认机构可活动、手远离尾部，停用航向和定深后，点击对应行的“设定”。尾 1 仅驱动 38，尾 2 仅驱动 40；发 1 秒固定脉宽后释放，不连续摆动、不持久保存，不对另一节或胸鳍发送目标。前段动作可机械带动后段。点击“全部停止”可提前请求撤销输出。“已受理”只表示 Pico 控制桥接受请求，没有舵机实际位置反馈。旧版服务未提供试位能力时按钮置灰。
+1. 在地面站目录执行 `python main.py`。启动页下拉选择“双目鱼 1 · STM32 驱动 · 共用偏置”或“双目鱼 2 · Pico 直驱 · 双偏置”，点“进入双关节控制”。主窗口标题会标出鱼号。单尾单目鱼仍用原按钮。选鱼不会自动连接或启动运动。
+2. 看左上角地址再连接。上次成功连接的 IP、端口按鱼号恢复；没有记录就显示本档首项。双目鱼 2 的状态应含 `tail_trim`（未标定时为 null），鱼 1 的旧版状态不含该字段。不匹配时不允许启动航向或定深，也不更新成功地址。此检查只能区分驱动协议，不能代替核实物理设备。
+3. 鱼 1 在“键盘控制 → 开环控制参数”调单一基础偏置，仍点“应用参数”或 Ctrl+S，走原 STM32 协议。鱼 2 在相同位置显示“尾1偏置”（前段 38）与“尾2偏置”（后段 40），各有“设定”，没有第三个共用偏置。
+4. **鱼 2 设定会实际调整舵机**。确认尾部无阻挡，停止实验并关闭定深，启用键盘航向控制、点“停止/归中”，输入 ±0.500 rad 内的值，步长 0.001 rad。只点要调整的那行“设定”。另一行沿用已确认值，首次未标定时沿用原键盘基础偏置，不提交另一行的草稿。收到确认后若仍处于静止键盘控制，立即重发零幅值目标，保持胸鳍指令；不是单独给一路上电一秒。确认是参数写入成功，不是实测到位反馈。
+5. 两个偏置保存在该 Pico 的 `~/.config/fish_pwm/tail_trim.json`，重连读回。标定后键盘、自动转弯、Xbox、自主控制均在各自关节中位上叠加转向量和摆动。“应用参数”和 Ctrl+S 不会代替行内“设定”。
 
-两行数值都合适后再“保存到鱼”。下方“应用参数”管的是本地运动参数，不写鱼体标定。开机读取已保存的标定，不自动转动舵机。新版开机入口在双目鱼 2 的 /root/fish-pwm-trim；从旧进程更新需停止控制、断开、重启控制板并重新打开地面站，勿用旧版“重启服务”切换工作区。
+### 分档位置（下列 N 为 1 或 2）
 
-1. 打开新版地面站，选择双尾双目鱼，连接运行新版 Pico 直驱服务的鱼。先停止航向控制和深度控制。左侧“航向控制 → 尾关节基础偏置”仅在收到支持该功能的板端状态后显示。
-2. 尾 1 是靠近鱼身的前段（排针 38），尾 2 是后段（排针 40）。分别输入机械中位补偿，范围 ±0.500 rad，步长 0.001 rad。胸鳍（排针 36）不受影响。初次未标定时用键盘旧值预填两项，未保存前仍按各模式旧参数控制。
-3. 点击“保存到鱼”，或在此区内按 Ctrl+S。等待板端确认，底栏提示 3 秒，系统信息记录改动。保存不启动控制，不会主动发运动指令；新值用于下一次控制。未收到确认时重新连接核对，不要依靠输入框判断是否写入。
-4. 两个数保存在当前 Pico 的 `~/.config/fish_pwm/tail_trim.json`，重连由鱼回传，不按电脑 IP 共享。键盘、自动转弯、Xbox 和自主控制共用该鱼的标定；旧模式中的单一基础偏置框随之隐藏。运动时两关节分别使用“自身基础偏置 + 同一个转向偏置”，再叠加原来的摆动。仅 κ 转弯不加转向偏置。单尾及旧服务仍沿用旧界面；旧客户端不能使用分关节标定。
+| 保存内容 | 文件或设置键 |
+|---|---|
+| 连接列表、最近成功地址 | `connections_dualN.json`、QSettings 的 `connection/last_successful/dualN` |
+| 键盘、自动转弯 | `keyboard_params_dualN.json`、`keyboard_params_experiment_dualN.json` |
+| Xbox、自主定时实验 | `xbox_params_dualN.json`、`autonomous_params_dualN.json`；自主参数编辑结束或开始实验时保存，不恢复运行状态 |
+| 单闭环、并联双闭环 | `depth_pid_params_dualN.json`、`parallel_depth_pid_params_dualN.json` |
+| 深度零点 | `depth_zero_dualN.json`，不继承旧共用零点；首次使用前分别在水面标定 |
 
-实现：`ui/tail_trim.py`（输入及回执）、`ui/main_window.py`（连接、互锁与快捷键）、`communication/socket_client.py`（配置及转向量传输）、`controllers/coordinator.py`（分离公共转向量）、`controllers/base.py`、`controllers/xbox.py`、`controllers/autonomous.py`（各模式显示）。无实鱼回归：`python -m pytest -q tests/test_tail_trim.py`。
+本机文件不随 Git 上传。旧双目参数仅在对应新文件不存在时用于初始化，之后互不覆盖；新模式没有历史参数时使用默认值。旧 `connections.json` 保留，按明确备注筛出对应档案，未归类地址需人工核对后保存。下文涉及旧双目共用文件的历史说明以本节为准。
+
+实现：`ui/fish_variant_dialog.py` 选档，`ui/connection_store.py` 管地址，`ui/main_window.py` 校验驱动并分配参数，`ui/depth_panel.py` 分开零点；`controllers/base.py`、`controllers/xbox.py`、`controllers/autonomous.py` 处理各自的输入与存储，`ui/tail_trim.py` 处理双偏置回执，`communication/socket_client.py` 传命令，`controllers/coordinator.py` 分离转向量。
+
+“重启服务”保留当前运行工作区；“重启控制板”会按开机项启动。鱼 2 已配置下次开机使用 `/root/fish-pwm-trim`，当前 `/root/fish-pwm-pair` 也支持两行设定。重启前必须停控并结束录像；`ui/restart.py` 还会等待偏置写入，`board_support/restart_fish.py` 核验直驱或旧版启动入口。无实鱼回归：`python -m pytest -q tests/test_tail_trim.py tests/test_restart.py`。
 
 ## 2026-12-14 双目第一视角：可选左目目标识别
 
@@ -63,7 +74,7 @@ PT 在本机复用 PyTorch 2.5.1+cu124 和 Ultralytics 8.4.197。可选的本机
 
 双关节鱼选择“航向控制 → 键盘控制”，在“自动转弯实验”编辑速度、实验类型、偏置方向、直游时长、转弯时长。下拉选择立即保存；时长可用箭头，或输入后按回车或移开焦点确认。无需点“应用参数”，也无需启动实验。三个下拉框不响应滚轮改值。
 
-设置在地面站目录的 `keyboard_params_dual_experiment.json`，仅本机保存。新安装没有文件时使用原默认值，单关节不读取。运行中修改只影响下一次，重开恢复五项输入但不会续跑。上方开环参数仍需单独应用，不影响另一个“自主控制”页面。
+设置在地面站目录的 `keyboard_params_experiment_dual1.json` 或 `keyboard_params_experiment_dual2.json`，仅本机保存。新安装没有文件时使用原默认值，单关节不读取。运行中修改只影响下一次，重开恢复五项输入但不会续跑。上方开环参数仍需单独应用，不影响另一个“自主控制”页面。
 
 `controllers/base.py` 按鱼型独立读写、校验选项和0.1–300秒时长，写入失败保留旧文件并提示。测试见 `tests/test_keyboard_variant_persistence.py`，包括未应用值隔离、重启、损坏文件及运行快照。[实施计划](docs/plans/2026-12-14-自动转弯参数持久化.md)
 
@@ -85,7 +96,7 @@ PT 在本机复用 PyTorch 2.5.1+cu124 和 Ultralytics 8.4.197。可选的本机
 
 ## 2026-12-12 单双关节键盘参数独立保存
 
-单关节使用`keyboard_params_single.json`，双关节使用`keyboard_params_dual.json`。两边点击“应用参数”只保存各自文件，重开后分别恢复，互不覆盖；Xbox/PID仍用原独立存储，不改控制算法、启停和胸鳍即时脉宽规则。
+单关节使用`keyboard_params_single.json`，双关节使用`keyboard_params_dual1.json`、`keyboard_params_dual2.json`。两边点击“应用参数”只保存各自文件，重开后分别恢复，互不覆盖；Xbox/PID仍用原独立存储，不改控制算法、启停和胸鳍即时脉宽规则。
 
 首次分离时，将旧`keyboard_params.json`的同一快照分别初始化缺少的新文件；已有独立文件绝不覆盖，旧文件不删除、不再由新版UI写入。旧文件后来变化不会重新覆盖两边；某一独立文件损坏只回退默认值并提示，不借另一条鱼的数据。临时文件原子替换可避免保存失败截断旧参数。
 
@@ -237,7 +248,7 @@ Orange Pi 9999现支持Fish_board单关节二进制UART，不再拒绝所有cont
 
 直接双击本目录 **`GroundStation.exe`**：自动以agentscope的Python运行同目录main.py，先选择鱼体，不用cd/conda/python命令。它是本机轻量启动器（不是内含Python的独立安装包），请留在项目目录；可创建桌面快捷方式，不要只复制EXE。当前自动识别`D:\Programs\anaconda\envs\agentscope\python.exe`及用户目录下anaconda3/miniconda3的同名环境。换电脑或换路径时，可在同目录新建UTF-8的`launcher_python.txt`，只填python.exe完整路径。日志在`saved_data/logs/groundstation_launcher.log`，2MiB轮转保留一个历史文件，启动失败有提示。
 
-单目现在与双目共用“已存连接、备注、保存、删除、IP、端口”界面。单目档案写`connections_single.json`（本机数据，不提交），双目仍用原`connections.json`，不相互混用。首次填地址/端口与备注后点击保存，下次可下拉选择；成功连接后自动记住该鱼体最后成功地址，启动时优先恢复。只恢复配置，不自动连接，不启用控制；错误端口不会保存。备注较长可以在输入框横向编辑，下拉悬停可看完整地址。
+单目现在与双目共用“已存连接、备注、保存、删除、IP、端口”界面。单目档案写`connections_single.json`（本机数据，不提交），双目分别用`connections_dual1.json`、`connections_dual2.json`，不相互混用。首次填地址/端口与备注后点击保存，下次可下拉选择；成功连接后自动记住该鱼体最后成功地址，启动时优先恢复。只恢复配置，不自动连接，不启用控制；错误端口不会保存。备注较长可以在输入框横向编辑，下拉悬停可看完整地址。
 
 | 新增/修改文件 | 用途 |
 |---|---|

@@ -51,6 +51,23 @@ def write_control_parameters(path, parameters, create_only=False):
             temporary.unlink(missing_ok=True)
 
 
+def profile_path(path, profile, inherit=True):
+    """首次从旧双目文件独立初始化；空文件或损坏文件不会回退到另一条鱼。"""
+    path = Path(path)
+    if profile not in ('dual1', 'dual2'):
+        return path
+    stem = path.stem.replace('_dual_experiment', '_experiment').removesuffix('_dual')
+    target = path.with_name(f'{stem}_{profile}{path.suffix}')
+    if inherit and not target.exists() and path.is_file():
+        try:
+            seed = json.loads(path.read_text(encoding='utf-8-sig'))
+            if isinstance(seed, dict):
+                write_control_parameters(target, seed, create_only=True)
+        except (ValueError, OSError) as exc:
+            print(f'{profile} 未能初始化 {target.name}：{exc}')
+    return target
+
+
 class ControllerBase(QObject):
     """控制器基类"""
     
@@ -113,8 +130,8 @@ class KeyboardController(ControllerBase):
                  enable_phase=True, enable_experiments=True, variant=None):
         """按variant隔离存储；turn_direction仅校准手动左右，不改变实验语义。"""
         super().__init__()
-        if variant not in (None, 'single', 'dual'):
-            raise ValueError('variant must be single or dual')
+        if variant not in (None, 'single', 'dual', 'dual1', 'dual2'):
+            raise ValueError('unknown control profile')
         self._parameter_variant = variant
         self._legacy_params_path = Path(PARAMS_FILE)
         self._params_path = (self._legacy_params_path.with_name(
@@ -123,6 +140,10 @@ class KeyboardController(ControllerBase):
         self._parameter_storage_warning = None
         if variant:
             self._migrate_variant_parameters()
+        if variant in ('dual1', 'dual2'):
+            legacy = self._legacy_params_path
+            seed = legacy.with_name(f'{legacy.stem}_dual.json')
+            self._params_path = profile_path(seed, variant)
         if turn_direction not in (-1, 1):
             raise ValueError('turn_direction must be -1 or 1')
         self._turn_direction = turn_direction
@@ -238,8 +259,12 @@ class KeyboardController(ControllerBase):
         input_layout.setColumnStretch(1, 1)
         self._param_inputs = {}
         fields = {}
+        trim = getattr(self, 'tail_trim', None)
+        extra = 2 if trim is not None else 0
 
         def add_spin(row, key, label, minimum, maximum, step, suffix):
+            if row:
+                row += extra
             label_widget = QLabel(label)
             label_widget.setMinimumWidth(58)
             input_layout.addWidget(label_widget, row, 0)
@@ -258,8 +283,11 @@ class KeyboardController(ControllerBase):
             fields[label] = spin
             input_layout.addWidget(spin, row, 1)
 
-        add_spin(0, "base_bias", "基础偏置", CONTROL_LIMITS["tail_offset"]["min"],
-                 CONTROL_LIMITS["tail_offset"]["max"], 0.01, " rad")
+        if trim is None:
+            add_spin(0, "base_bias", "基础偏置", CONTROL_LIMITS["tail_offset"]["min"],
+                     CONTROL_LIMITS["tail_offset"]["max"], 0.01, " rad")
+        else:
+            trim.attach(input_layout)
         add_spin(1, "slow_frequency", "慢频", CONTROL_LIMITS["tail_frequency"]["min"],
                  CONTROL_LIMITS["tail_frequency"]["max"], 0.1, " Hz")
         add_spin(2, "slow_amplitude", "慢幅", CONTROL_LIMITS["tail_amplitude"]["min"],
@@ -283,7 +311,7 @@ class KeyboardController(ControllerBase):
                 "最小角度到最大角度占完整周期的比例；0.5对称，低于0.5去程快、回程慢。")
 
         if self._enable_kappa:
-            input_layout.addWidget(QLabel("转弯模式"), 9, 0)
+            input_layout.addWidget(QLabel("转弯模式"), 9 + extra, 0)
             self._turn_mode_input = QComboBox()
             for label, value in (("仅偏置", "bias"), ("仅 κ", "kappa"),
                                  ("偏置 + κ", "combined")):
@@ -294,11 +322,11 @@ class KeyboardController(ControllerBase):
                 "基础偏置始终保留；" +
                 ("左转使用 1−κ，右转使用设定 κ。" if self._turn_direction < 0
                  else "左转使用设定 κ，右转使用 1−κ。") + "前进为 κ=0.5。")
-            input_layout.addWidget(self._turn_mode_input, 9, 1)
+            input_layout.addWidget(self._turn_mode_input, 9 + extra, 1)
             fields['转弯模式'] = self._turn_mode_input
 
         # 胸鳍脉宽直接设定：与 Q/E 增量调节共用同一个状态。
-        input_layout.addWidget(QLabel("胸鳍脉宽"), 10, 0)
+        input_layout.addWidget(QLabel("胸鳍脉宽"), 10 + extra, 0)
         pec_layout = QHBoxLayout()
         self._pec_pulse_input = NoWheelSpinBox()
         self._pec_pulse_input.setRange(
@@ -314,7 +342,7 @@ class KeyboardController(ControllerBase):
         set_pec_button.clicked.connect(self._set_pec_from_widget)
         pec_layout.addWidget(self._pec_pulse_input)
         pec_layout.addWidget(set_pec_button)
-        input_layout.addLayout(pec_layout, 10, 1)
+        input_layout.addLayout(pec_layout, 10 + extra, 1)
 
         button_layout = QHBoxLayout()
         apply_button = QPushButton("应用参数")
@@ -325,7 +353,7 @@ class KeyboardController(ControllerBase):
         stop_button.clicked.connect(self.stop_motion)
         button_layout.addWidget(apply_button)
         button_layout.addWidget(stop_button)
-        input_layout.addLayout(button_layout, 11, 0, 1, 2)
+        input_layout.addLayout(button_layout, 11 + extra, 0, 1, 2)
 
         layout.addWidget(input_group)
 
@@ -353,6 +381,10 @@ class KeyboardController(ControllerBase):
             self._experiment_turn.setSuffix(" s")
             self._experiment_path = self._params_path.with_name(
                 f'{self._params_path.stem}_experiment.json')
+            if self._parameter_variant in ('dual1', 'dual2'):
+                legacy = self._legacy_params_path
+                self._experiment_path = profile_path(
+                    legacy.with_name(f'{legacy.stem}_dual_experiment.json'), self._parameter_variant)
             self._restore_experiment_inputs()
             for combo in (self._experiment_speed, self._experiment_kind, self._experiment_direction):
                 combo.currentIndexChanged.connect(self._save_experiment_inputs)
@@ -458,7 +490,8 @@ class KeyboardController(ControllerBase):
         if not hasattr(self, "_param_inputs"):
             return
         self.set_keyboard_parameters(
-            base_bias=self._param_inputs["base_bias"].value(),
+            base_bias=(self._param_inputs["base_bias"].value() if "base_bias" in self._param_inputs
+                       else self.get_base_bias()),
             slow_frequency=self._param_inputs["slow_frequency"].value(),
             slow_amplitude=self._param_inputs["slow_amplitude"].value(),
             slow_turn_bias=self._param_inputs["slow_turn_bias"].value(),
@@ -632,6 +665,11 @@ class KeyboardController(ControllerBase):
         self._last_sent_command = None
         self.status_changed.emit(f"自动实验开始：直游，地面站时间 {time.time():.3f}")
         self._update_control()
+
+    def tail_is_idle(self):
+        """校准不能中断自动实验或在转向期间重发运动目标。"""
+        return (self._motion_state == 'stop' and self._experiment is None and
+                not self._current_command.tail_frequency and not self._current_command.tail_amplitude)
 
     def stop_motion(self):
         self._experiment = None

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """连接档案持久化模块。
 
-用本地 JSON 文件（双目connections.json、单目connections_single.json）记录常用连接：
+用本地 JSON 文件（双目按 dual1/dual2 分开，单目 connections_single.json）记录常用连接：
 每条为 {"remark": 备注, "ip": 地址, "port": 端口}。
 不使用数据库；文件读写即完成持久化。IP 很少变动，保存后下拉直选。
 """
@@ -20,8 +20,19 @@ class ConnectionStore:
     def __init__(self, path=None, variant="dual"):
         """显式path优先，否则按鱼体选择独立文件；旧调用保持双目默认。"""
         self.path = Path(path) if path else (SINGLE_PATH if variant == "single" else DEFAULT_PATH)
+        if not path and variant in ('dual1', 'dual2'):
+            self.path = DEFAULT_PATH.with_name(f'connections_{variant}.json')
         self.entries = []
         self.load()
+        if not path and variant in ('dual1', 'dual2') and not self.path.exists():
+            # 仅迁移备注明确的档案，不按动态 IP 判定鱼号。
+            for item in ConnectionStore(DEFAULT_PATH).entries:
+                if not isinstance(item, dict) or not isinstance(item.get('ip'), str) or not isinstance(item.get('port'), int):
+                    continue
+                name = str(item.get('remark', '')).replace(' ', '')
+                if name.startswith('双目鱼'+variant[-1]) or (
+                        variant == 'dual1' and name in ('双目鱼', '双目鱼wmd热点')):
+                    self.entries.append(item)
 
     def load(self):
         """读取 JSON 文件；文件缺失或损坏时置空列表。"""

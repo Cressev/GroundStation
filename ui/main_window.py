@@ -38,7 +38,7 @@ from ui.heartbeat_light import HeartbeatLight
 from ui.numeric_inputs import NoWheelComboBox
 from ui.tail_trim import TailTrim
 from ui.restart import RestartMenu
-from controllers.base import KeyboardController
+from controllers.base import KeyboardController, profile_path
 from controllers.autonomous import AutonomousController
 from controllers.depth import DepthController
 from controllers.remote_depth import RemoteDepthController as DepthAxisController
@@ -72,11 +72,15 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         # 机器鱼变体: "dual"=双尾双目鱼(pico) / "single"=单尾单目鱼(orangepi)
-        self.variant = variant
+        self.profile = variant
+        self.variant = 'dual' if variant in ('dual1', 'dual2') else variant
+        self._profile_verified = variant not in ('dual1', 'dual2')
+        self._profile_warning = False
+        self._pending_endpoint = None
         self._system_log = None
         self._log_failed = False
         # 两种鱼共用档案界面，持久化文件分开，保留原双目档案。
-        self.connection_store = ConnectionStore(variant=self.variant)
+        self.connection_store = ConnectionStore(variant=self.profile)
 
         # 初始化组件
         self.communication = None
@@ -118,6 +122,8 @@ class MainWindow(QMainWindow):
     def _init_ui(self):
         """初始化用户界面"""
         variant_title = ("双尾双目鱼" if self.variant == "dual" else "单尾单目鱼")
+        variant_title = {'dual1': '双目鱼 1 · STM32', 'dual2': '双目鱼 2 · Pico 直驱'}.get(
+            self.profile, variant_title)
         self.setWindowTitle(f'{UI_CONFIG["window_title"]} — {variant_title}')
         # 初始尺寸自适应屏幕(取配置值与屏幕可用区域80%的较小者)，窗口可自由拖拽缩放
         screen = QApplication.primaryScreen().availableGeometry()
@@ -271,7 +277,9 @@ class MainWindow(QMainWindow):
 
         # 深度标签页（双尾鱼变体专属）
         if self.variant == "dual":
-            self.depth_panel = DepthPanel(DUAL_FISH_CONFIG["fish_ip"])
+            from ui.depth_panel import ZERO_PATH
+            self.depth_panel = DepthPanel(DUAL_FISH_CONFIG["fish_ip"],
+                zero_path=profile_path(ZERO_PATH, self.profile, inherit=False))
             self.right_tabs.addTab(self.depth_panel, "深度")
 
         # 保留快捷键处理和清除曲线信号，不再占用一个标签页。
@@ -442,6 +450,8 @@ class MainWindow(QMainWindow):
         # 双尾鱼默认填 pico IP，单尾鱼默认填 orangepi IP
         self.ip_input.setText(
             DUAL_FISH_CONFIG["fish_ip"] if self.variant == "dual" else FISH_IP)
+        if self.profile in ('dual1', 'dual2'):
+            self.ip_input.clear()
         self.ip_input.setPlaceholderText("输入机器鱼IP地址")
         
         # 端口输入
@@ -575,13 +585,11 @@ class MainWindow(QMainWindow):
         self.enable_control_checkbox.toggled.connect(self._on_enable_control_toggled)
         self.heading_enable_checkbox = self.enable_control_checkbox
         heading_layout.addWidget(self.enable_control_checkbox)
-        self.tail_trim = TailTrim()
-        self.tail_trim.button.clicked.connect(self.tail_trim.submit)
+        self.tail_trim = TailTrim(self)
+        self.tail_trim.requested.connect(self._set_tail_trim)
         self.tail_trim.changed.connect(self._apply_main_ui_state)
-        self.tail_trim.saved.connect(self._on_parameters_saved)
+        self.tail_trim.saved.connect(self._tail_trim_saved)
         self.tail_trim.error.connect(self._on_controller_status_changed)
-        self.tail_trim.notice.connect(self._on_controller_status_changed)
-        heading_layout.addWidget(self.tail_trim)
         self.controller_widget_container = QWidget()
         self.controller_widget_layout = QVBoxLayout(self.controller_widget_container)
         self.controller_widget_layout.setContentsMargins(0, 0, 0, 0)
@@ -621,15 +629,22 @@ class MainWindow(QMainWindow):
             turn_direction=1,
             enable_phase=self.variant == 'dual',
             enable_experiments=self.variant == 'dual',
-            variant=self.variant)
+            variant=self.profile)
         warning = self.controllers['keyboard']._parameter_storage_warning
         if warning:
             self._log_message(warning)
         if self.variant == "dual":
-            self.controllers['depth'] = DepthAxisController()
-            self.controllers['parallel_depth'] = ParallelDepthController()
-            self.controllers['xbox'] = XboxController()
-            self.controllers['autonomous'] = AutonomousController()
+            from controllers.depth import DEFAULT_PARAMS_PATH
+            from controllers.parallel_depth import PARAMS_PATH
+            from controllers.xbox import PARAMS_FILE
+            if self.profile == 'dual2':
+                self.controllers['keyboard'].tail_trim = self.tail_trim
+            self.controllers['depth'] = DepthAxisController(params_path=profile_path(DEFAULT_PARAMS_PATH, self.profile))
+            self.controllers['parallel_depth'] = ParallelDepthController(params_path=profile_path(PARAMS_PATH, self.profile))
+            self.controllers['xbox'] = XboxController(params_path=profile_path(PARAMS_FILE, self.profile))
+            auto_path = (self.controllers['keyboard']._params_path.with_name(
+                f'autonomous_params_{self.profile}.json') if self.profile in ('dual1', 'dual2') else None)
+            self.controllers['autonomous'] = AutonomousController(params_path=auto_path)
             self.axis_coordinator = ControlCoordinator(
                 {name: self.controllers[name] for name in ('keyboard', 'xbox', 'autonomous')},
                 self.controllers['depth'], self)
@@ -833,7 +848,7 @@ class MainWindow(QMainWindow):
 
     def _restore_last_connection(self):
         """恢复当前鱼体最后成功连接的地址；缺失/损坏时保留原默认或档案。"""
-        endpoint = self._settings.value(f"connection/last_successful/{self.variant}")
+        endpoint = self._settings.value(f"connection/last_successful/{self.profile}")
         if not isinstance(endpoint, dict):
             return
         ip = endpoint.get('ip')
@@ -861,7 +876,7 @@ class MainWindow(QMainWindow):
     def _remember_last_connection(self, ip, port):
         """成功连接时立即落盘，按鱼体隔离；保存失败不打断实际连接。"""
         try:
-            self._settings.setValue(f"connection/last_successful/{self.variant}",
+            self._settings.setValue(f"connection/last_successful/{self.profile}",
                                     {'ip': str(ip).strip(), 'port': int(port)})
             self._settings.sync()
             if self._settings.status() != self._settings.NoError:
@@ -1087,21 +1102,44 @@ class MainWindow(QMainWindow):
         elif hasattr(widget, "_stop_recording"):
             widget._stop_recording()
 
+    def _can_set_trim(self):
+        c = self.axis_coordinator
+        return (self.profile == 'dual2' and self._profile_verified and c.connected
+                and c.heading_enabled and c.heading_name == 'keyboard'
+                and not c.depth_enabled and not self.restart.busy and
+                self._fish_connection_state == 'connected' and
+                self.tail_trim.source is self.communication and self.communication.connected)
+
+    def _set_tail_trim(self, index):
+        """只在用户启用键盘且已停摆时设定，不替用户解锁或终止实验。"""
+        if not self._can_set_trim():
+            return
+        if not self.controllers['keyboard'].tail_is_idle():
+            self._on_controller_status_changed('偏置保存失败：请先点击停止/归中，再设定')
+            return
+        self.tail_trim.submit(index)
+
+    def _tail_trim_saved(self, title, changes):
+        """板端持久化后立即刷新零幅值目标；不恢复已关闭的控制。"""
+        self._on_parameters_saved(title, changes)
+        if self._can_set_trim() and self.controllers['keyboard'].tail_is_idle():
+            self.controllers['keyboard'].stop_motion()
+
     def _sync_tail_trim(self):
-        """标定成功后只显示鱼体参数，旧服务仍使用原模式参数。"""
+        """双尾键盘只展示两路，已标定时其余模式沿用同一对中位。"""
+        if self.profile != 'dual2':
+            return
         board_trim = self.tail_trim.confirmed is not None
         for controller in self.axis_coordinator.headings.values():
-            changed = getattr(controller, 'use_tail_trim', False) != board_trim
-            controller.use_tail_trim = board_trim
+            paired = board_trim or isinstance(controller, KeyboardController)
+            changed = getattr(controller, 'use_tail_trim', False) != paired
+            controller.use_tail_trim = paired
             if changed and isinstance(controller, KeyboardController) and hasattr(controller, '_param_label'):
                 controller._param_label.setText(controller._format_parameter_summary())
-                controller._offset_label.setText('转向偏置: 0.000 rad' if board_trim else
-                                                 f'偏移角度: {controller.get_base_bias():.2f} rad')
+                controller._offset_label.setText('转向偏置: 0.000 rad')
             for widget in getattr(controller, 'legacy_bias_widgets', ()):
-                widget.setVisible(not board_trim)
-        self.tail_trim.refresh(not self.axis_coordinator.heading_enabled and
-                               not self.axis_coordinator.depth_enabled and
-                               not self.restart.busy)
+                widget.setVisible(not paired)
+        self.tail_trim.refresh(self._can_set_trim())
 
     def _apply_main_ui_state(self):
         """根据主连接与总控制状态集中刷新主界面可操作性。"""
@@ -1109,6 +1147,9 @@ class MainWindow(QMainWindow):
         self._refresh_network_label()
         connected = state == "connected"
         if not connected:
+            self._profile_verified = self.profile not in ('dual1', 'dual2')
+            self._profile_warning = False
+            self._pending_endpoint = None
             self.sensor_rate_label.clear()
             self._depth_handover_session = None
         idle = state == "disconnected"
@@ -1126,11 +1167,11 @@ class MainWindow(QMainWindow):
                 widget.blockSignals(True)
                 widget.setChecked(depth_enabled)
                 widget.blockSignals(False)
-                widget.setEnabled(connected and not self.tail_trim.pending)
+                widget.setEnabled(connected and self._profile_verified and not self.tail_trim.pending)
             self.depth_controller_combo.setEnabled(not depth_enabled)
             self.depth_widget_container.setEnabled(depth_enabled)
             self.axis_coordinator.depth._set_parameter_widgets_enabled(depth_enabled)
-            self.all_stop_button.setEnabled(connected)
+            self.all_stop_button.setEnabled(connected and self._profile_verified)
             self._refresh_control_ownership()
 
         self.restart.refresh()
@@ -1151,8 +1192,8 @@ class MainWindow(QMainWindow):
             if widget is not None:
                 widget.setEnabled(idle)
 
-        self.enable_control_checkbox.setEnabled(connected and not (
-            self.axis_coordinator is not None and self.tail_trim.pending))
+        self.enable_control_checkbox.setEnabled(connected and self._profile_verified and (self._control_armed or not (
+            self.axis_coordinator is not None and self.tail_trim.pending)))
         self.controller_widget_container.setEnabled(self._control_armed)
         self.controller_combo.setEnabled(not self._control_armed)
         for action in self.controller_actions.values():
@@ -1168,7 +1209,7 @@ class MainWindow(QMainWindow):
 
     def _set_control_armed(self, armed, send_stop=True):
         """幂等地启用/停用当前控制器，停用前优先发安全停止帧。"""
-        if armed and self.axis_coordinator is not None and self.tail_trim.pending:
+        if armed and (not self._profile_verified or (self.axis_coordinator is not None and self.tail_trim.pending)):
             return False
         if not armed and hasattr(self, '_pressed_keys'):
             self._pressed_keys.clear()
@@ -1232,7 +1273,7 @@ class MainWindow(QMainWindow):
 
     def _set_depth_control_armed(self, armed):
         """Independently start/stop depth PID without arming or changing heading control."""
-        if self.axis_coordinator is None or (armed and self.tail_trim.pending):
+        if self.axis_coordinator is None or (armed and (not self._profile_verified or self.tail_trim.pending)):
             return False
         self.axis_coordinator.set_connected(bool(self._fish_connection_state == 'connected'
             and self.communication and self.communication.connected))
@@ -1300,6 +1341,10 @@ class MainWindow(QMainWindow):
 
     def _on_axes_command(self, command):
         """Send only the coordinator's whole-frame snapshot; no independent source can send."""
+        if not self._profile_verified:
+            return
+        if self.profile == 'dual1' and hasattr(command, 'tail_turn'):
+            del command.tail_turn
         self._refresh_control_ownership()
         if self.axis_coordinator.depth_enabled:
             command.pectoral_owner = 'pico_depth'
@@ -1393,16 +1438,16 @@ class MainWindow(QMainWindow):
         """幂等地完成主连接，再放行从属视频和深度连接。"""
         if self._fish_connection_state == "connected":
             return
-        self._remember_last_connection(ip_address, port)
+        if self.profile in ('dual1', 'dual2'):
+            self._pending_endpoint = (ip_address, port)
+        else:
+            self._remember_last_connection(ip_address, port)
         self._fish_connection_state = "connected"
         self.system_status_widget.set_connected(True)
-        self.connection_status_label.setText("已连接")
+        self.connection_status_label.setText("已连接" if self._profile_verified else "等待驱动确认")
         self.status_bar.showMessage(f"机器鱼连接成功 ({ip_address}:{port})")
-        if self.variant == "dual":
-            self.video_widget.set_fish_connection_available(True)
-            self.video_widget.connect_stream()
-            self.depth_panel.set_parent_connection_available(
-                True, host=ip_address, auto_connect=True)
+        if self.variant == "dual" and self._profile_verified:
+            self._connect_dual_services(ip_address)
         self.data_timer.start(50)
         self.telemetry_timer.start()
         self.connection_start_time = time.time()
@@ -1410,6 +1455,12 @@ class MainWindow(QMainWindow):
         self._log_message(f"机器鱼连接成功 (Socket: {ip_address}:{port})")
         self.setFocus()
     
+    def _connect_dual_services(self, ip_address):
+        """编号档案核对驱动后才连接附属服务，避免占用另一条鱼的视频通道。"""
+        self.video_widget.set_fish_connection_available(True)
+        self.video_widget.connect_stream()
+        self.depth_panel.set_parent_connection_available(True, host=ip_address, auto_connect=True)
+
     def _disconnect_from_fish(self):
         """断开机器鱼连接"""
         if self._fish_connection_state not in ("connecting", "connected"):
@@ -1547,13 +1598,28 @@ class MainWindow(QMainWindow):
         if source is not self.communication or self._fish_connection_state != 'connected':
             return
         if self.variant == 'dual':
-            if state.get('type') in ('tail_trim_ack', 'tail_preview_ack'):
+            if state.get('type') == 'tail_trim_ack':
                 self.tail_trim.acknowledge(source, state)
                 return
-            if 'tail_trim' in state:
+            if self.profile in ('dual1', 'dual2') and not self._profile_verified:
+                if (state.get('control_protocol') == 'fish_board_binary_v1' or
+                        ('tail_trim' in state) != (self.profile == 'dual2')):
+                    if not self._profile_warning:
+                        self._profile_warning = True
+                        self.connection_status_label.setText("驱动不匹配，请断开")
+                        self._log_message('所选鱼号与板端驱动不符，控制已锁定，请检查 IP 或重选鱼号')
+                    return
+                self._profile_verified = True
+                self.connection_status_label.setText("已连接")
+                if self._pending_endpoint:
+                    endpoint = self._pending_endpoint
+                    self._pending_endpoint = None
+                    self._remember_last_connection(*endpoint)
+                    self._connect_dual_services(endpoint[0])
+                self._apply_main_ui_state()
+            if self.profile == 'dual2' and 'tail_trim' in state:
                 self.tail_trim.readback(source, state['tail_trim'],
-                                        self.controllers['keyboard'].get_base_bias(),
-                                        state.get('tail_preview_token'))
+                                        self.controllers['keyboard'].get_base_bias())
         self.restart.last_state = (source, state, received_at)
         self.restart.refresh()
         if self.variant == 'single' and state.get('control_protocol') == 'fish_board_binary_v1':
@@ -1677,14 +1743,6 @@ class MainWindow(QMainWindow):
     def _send_stop_command(self):
         """发送停止命令，确保机器鱼停止运动"""
         if self.axis_coordinator is not None:
-            if self.tail_trim.joint is not None:
-                # 试位不持有航向控制权，普通零幅值指令不会被接纳。
-                stop = getattr(self.communication, 'send_emergency_stop', None)
-                if callable(stop) and stop():
-                    self._log_message('已请求停止关节试位')
-                else:
-                    self._log_message('未能发送试位停止请求，请核对板端状态')
-                return
             coordinator = self.axis_coordinator
             was_active = coordinator.heading_enabled or coordinator.depth_enabled
             self._force_safe_neutral = True
@@ -1756,7 +1814,7 @@ class MainWindow(QMainWindow):
     def _on_controller_status_changed(self, message: str):
         """控制器状态改变事件"""
         self._log_message(message)
-        if '保存失败' in message or '参数错误' in message or '试位' in message:
+        if '保存失败' in message or '参数错误' in message:
             self.status_bar.showMessage(message, 3000)
 
     def _on_parameters_saved(self, title, changes):
@@ -1768,8 +1826,8 @@ class MainWindow(QMainWindow):
     def _save_current_parameters(self):
         """只触发当前已启用的参数区，不启动控制、实验或胸鳍设定。"""
         focus = self.focusWidget()
-        if self.axis_coordinator and focus and self.tail_trim.isAncestorOf(focus):
-            self.tail_trim.submit()
+        if self.axis_coordinator and focus and self.tail_trim.owns(focus):
+            self.status_bar.showMessage('请点击对应行的“设定”以调整并保存该关节', 3000)
             return
         heading = self.current_controller
         experiment = getattr(heading, '_experiment_group', None)

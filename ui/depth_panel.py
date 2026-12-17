@@ -120,9 +120,10 @@ class DepthTcpClient(QThread):
 class DepthPanel(QWidget):
     """深度实时显示与记录面板。"""
 
-    def __init__(self, host, parent=None):
+    def __init__(self, host, parent=None, zero_path=None):
         """初始化面板并连接数据源，加载已保存的深度零点。"""
         super().__init__(parent)
+        self.zero_path = zero_path or ZERO_PATH
         self.host = host
         self.client = DepthTcpClient(host)
         self._parent_connection_available = False
@@ -337,7 +338,7 @@ class DepthPanel(QWidget):
     def _load_zero(self):
         """从 depth_zero.json 读取已保存的零点及元信息；缺失/损坏返回 0.0。"""
         try:
-            info = json.loads(ZERO_PATH.read_text(encoding="utf-8"))
+            info = json.loads(self.zero_path.read_text(encoding="utf-8"))
             self._zero_meta = {"samples": info.get("samples"),
                                "timestamp": str(info.get("timestamp", ""))}
             return float(info["zero_offset_m"])
@@ -347,7 +348,7 @@ class DepthPanel(QWidget):
 
     def _save_zero(self):
         """把当前零点与元信息写入 depth_zero.json（下次启动自动加载）。"""
-        ZERO_PATH.write_text(json.dumps({
+        self.zero_path.write_text(json.dumps({
             "zero_offset_m": self.zero_offset,
             "samples": self._calib_zero_samples,
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -411,7 +412,7 @@ class DepthPanel(QWidget):
         self.zero_offset = 0.0
         self._zero_meta = {}
         try:
-            ZERO_PATH.unlink()
+            self.zero_path.unlink()
         except OSError:
             pass
         self._refresh_calib_status()

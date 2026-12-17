@@ -219,6 +219,31 @@ def test_cancel_or_timeout_never_resubmits(ready, cancel):
     assert w.connection_button.isEnabled()
 
 
+@pytest.mark.parametrize('root', ['/root/fish-pwm', '/root/fish-pwm-pair', '/root/fish-pwm-trim',
+                                  '/root/catkin_ws', '/tmp/fish-pwm-pair'])
+def test_direct_launch_identity(root):
+    launch = root + '/src/pico_stereo/launch/dual_fish_bringup.launch.py'
+    args = ['/usr/bin/python3', '/opt/ros/humble/bin/ros2', 'launch', launch, 'hardware:=true']
+    env = f'ROS_DOMAIN_ID=42\0ROS_LOCALHOST_ONLY=1\0COLCON_PREFIX_PATH={root}/install\0'
+    with patch.object(agent, 'parent', return_value=10), patch.object(agent, 'argv', return_value=args), \
+            patch.object(agent.Path, 'is_file', return_value=True), \
+            patch.object(agent.Path, 'read_text', return_value=env), \
+            patch.object(agent.os, 'readlink', return_value=root) as cwd:
+        if root.startswith('/tmp'):
+            with pytest.raises(RuntimeError, match='未识别'):
+                agent.service_plan(20, 'dual')
+            return
+        plan = agent.service_plan(20, 'dual')
+        if root == '/root/catkin_ws':
+            assert plan[2] == args
+        else:
+            assert plan[2] == ['/bin/bash', root+'/src/pico_stereo/scripts/start_dual_fish.sh',
+                               'hardware:=true']
+            cwd.return_value = '/root/other'
+            with pytest.raises(RuntimeError, match='不匹配'):
+                agent.service_plan(20, 'dual')
+
+
 def test_peer_guard():
     rows = ('0 0 192.0.2.7:9999 192.0.2.9:40100 users:pid=876,fd=1\n'
             '0 0 192.0.2.7:9999 192.0.2.9:40102 users:pid=876,fd=2\n')

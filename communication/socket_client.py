@@ -158,11 +158,6 @@ class SocketCommunication(FishCommunicationInterface):
         """只发机械标定，不授权、不发送动作目标。"""
         return self._send_settings(dict(type='set_tail_trim', values=values, request_id=request_id))
 
-    def preview_tail_trim(self, joint, value, token, request_id):
-        """请求指定单关节短暂试位，不复用航向指令。"""
-        return self._send_settings(dict(type='preview_tail_trim', joint=joint, value=value,
-                                        token=token, request_id=request_id))
-
     def send_depth_control(self, request):
         """Send a board-local PID request as a single serialized JSON line."""
         return self._send_settings(request)
@@ -310,7 +305,7 @@ class SocketCommunication(FishCommunicationInterface):
         """解析传感器数据"""
         try:
             data = json.loads(json_str)
-            if data.get('type') in ('tail_trim_ack', 'tail_preview_ack'):
+            if data.get('type') == 'tail_trim_ack':
                 if self._state_callback:
                     self._state_callback(data)
                 return

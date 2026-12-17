@@ -77,6 +77,8 @@ class AutonomousController(ControllerBase):
             self._inputs[key] = spin
             grid.addWidget(QLabel(label), row, 0)
             grid.addWidget(spin, row, 1)
+            if key == 'base_bias':
+                self.legacy_bias_widgets = (grid.itemAtPosition(row, 0).widget(), spin)
         self._inputs['turn_bias'].setToolTip('转弯时发送 基础偏置 + b；正负方向以实鱼标定为准。')
         self._inputs['kappa'].setToolTip('转弯时直接发送所设 κ；0.5 为对称摆动。')
         grid.addWidget(QLabel('关节相位差'), len(fields), 0)

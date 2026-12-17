@@ -135,6 +135,8 @@ class SocketCommunication(FishCommunicationInterface):
                 'pec_angle': getattr(command, 'pec_angle', 1500),
                 'timestamp': command.timestamp
             }
+            if hasattr(command, 'tail_turn'):
+                cmd_data['tail_turn'] = command.tail_turn
             if getattr(command, 'pectoral_owner', None) in ('pico_depth', 'pico_hold'):
                 cmd_data.pop('pec_angle')
                 cmd_data['pectoral_owner'] = command.pectoral_owner
@@ -152,8 +154,16 @@ class SocketCommunication(FishCommunicationInterface):
         """获取最新的机器鱼状态"""
         return deepcopy(self._last_state)
 
+    def send_tail_trim(self, values, request_id):
+        """只发机械标定，不授权、不发送动作目标。"""
+        return self._send_settings(dict(type='set_tail_trim', values=values, request_id=request_id))
+
     def send_depth_control(self, request):
         """Send a board-local PID request as a single serialized JSON line."""
+        return self._send_settings(request)
+
+    def _send_settings(self, request):
+        """设置请求与控制指令共享发送锁。"""
         if not self._connected or self.socket is None:
             return False
         try:
@@ -295,6 +305,10 @@ class SocketCommunication(FishCommunicationInterface):
         """解析传感器数据"""
         try:
             data = json.loads(json_str)
+            if data.get('type') == 'tail_trim_ack':
+                if self._state_callback:
+                    self._state_callback(data)
+                return
             if data.get('type') == 'depth_control_state':
                 state = deepcopy(self._last_state or FishState())
                 state.depth_control = data

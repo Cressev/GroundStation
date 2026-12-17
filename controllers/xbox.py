@@ -698,6 +698,8 @@ class XboxController(ControllerBase):
         add_double(3, "boost_amplitude", "LT 全按摆幅", 0.0, 0.5, 0.01, " rad")
         add_double(4, "maximum_turn_bias", "最大转向量", 0.0, 0.5, 0.01, " rad")
         add_double(5, "base_bias", "基础偏置", -0.5, 0.5, 0.01, " rad")
+        self.legacy_bias_widgets = (parameter_layout.itemAtPosition(5, 0).widget(),
+                                    self._parameter_inputs['base_bias'])
         add_double(6, "tail_phase_diff", "相位差", -6.282, 6.282, 0.1, " rad")
         add_double(7, "stick_deadzone", "摇杆死区", 0.0, 0.5, 0.01, "", 2)
         add_integer(8, "pec_minimum_pwm", "胸鳍最小值", 500, 2500, 10, " μs")
@@ -953,9 +955,12 @@ class XboxController(ControllerBase):
             f"RT: {state.right_trigger * 100:.0f}%"
         )
         self._motion_label.setText(f"运动状态: {output.motion_text}")
+        offset = output.tail_offset
+        if getattr(self, 'use_tail_trim', False):
+            offset -= self.get_base_bias()
         self._tail_label.setText(
             f"尾鳍: {output.tail_frequency:.2f} Hz / "
-            f"{output.tail_amplitude:.3f} rad / {output.tail_offset:.3f} rad"
+            f"{output.tail_amplitude:.3f} rad / {offset:.3f} rad"
         )
         angle = self._estimated_pectoral_angle(output.pec_pwm)
         self._pec_label.setText(

@@ -253,6 +253,8 @@ class KeyboardController(ControllerBase):
             spin.setMaximumWidth(140)
             spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             self._param_inputs[key] = spin
+            if key == "base_bias":
+                self.legacy_bias_widgets = (label_widget, spin)
             fields[label] = spin
             input_layout.addWidget(spin, row, 1)
 
@@ -512,9 +514,9 @@ class KeyboardController(ControllerBase):
 
     def _format_parameter_summary(self):
         p = self._keyboard_params
+        base = '' if getattr(self, 'use_tail_trim', False) else f"base={p['base_bias']:.3f}, "
         return (
-            "参数: "
-            f"base={p['base_bias']:.3f}, "
+            f"参数: {base}"
             f"慢速 f={p['slow_frequency']:.2f} A={p['slow_amplitude']:.3f} turn={p['slow_turn_bias']:.3f}, "
             f"快速 f={p['fast_frequency']:.2f} A={p['fast_amplitude']:.3f} turn={p['fast_turn_bias']:.3f}"
             + (f", κ={p['tail_kappa']:.3f}, 模式="
@@ -797,7 +799,10 @@ class KeyboardController(ControllerBase):
         if hasattr(self, '_freq_label'):
             self._freq_label.setText(f"摆尾频率: {self._current_command.tail_frequency:.2f} Hz")
             self._amp_label.setText(f"摆尾幅度: {self._current_command.tail_amplitude:.2f} rad")
-            self._offset_label.setText(f"偏移角度: {self._current_command.tail_offset:.2f} rad")
+            if getattr(self, 'use_tail_trim', False):
+                self._offset_label.setText(f"转向偏置: {self._current_command.tail_offset - self.get_base_bias():.3f} rad")
+            else:
+                self._offset_label.setText(f"偏移角度: {self._current_command.tail_offset:.2f} rad")
             self._pec_label.setText(f"胸鳍脉宽: {self._pec_angle} μs")
             freq = self._current_command.tail_frequency
             kappa = self._current_command.tail_kappa

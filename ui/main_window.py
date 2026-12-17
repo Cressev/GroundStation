@@ -36,6 +36,7 @@ from ui.depth_panel import DepthPanel
 from ui.connection_store import ConnectionStore
 from ui.heartbeat_light import HeartbeatLight
 from ui.numeric_inputs import NoWheelComboBox
+from ui.tail_trim import TailTrim
 from ui.restart import RestartMenu
 from controllers.base import KeyboardController
 from controllers.autonomous import AutonomousController
@@ -574,6 +575,12 @@ class MainWindow(QMainWindow):
         self.enable_control_checkbox.toggled.connect(self._on_enable_control_toggled)
         self.heading_enable_checkbox = self.enable_control_checkbox
         heading_layout.addWidget(self.enable_control_checkbox)
+        self.tail_trim = TailTrim()
+        self.tail_trim.button.clicked.connect(self.tail_trim.submit)
+        self.tail_trim.changed.connect(self._apply_main_ui_state)
+        self.tail_trim.saved.connect(self._on_parameters_saved)
+        self.tail_trim.error.connect(self._on_controller_status_changed)
+        heading_layout.addWidget(self.tail_trim)
         self.controller_widget_container = QWidget()
         self.controller_widget_layout = QVBoxLayout(self.controller_widget_container)
         self.controller_widget_layout.setContentsMargins(0, 0, 0, 0)
@@ -678,6 +685,7 @@ class MainWindow(QMainWindow):
                 self._update_controller_widget()
                 self.axis_coordinator._sync_pectoral_owner()
             self._sync_controller_selection()
+            self._sync_tail_trim()
             return True
         if controller_name not in self.controllers:
             self._log_message(f"未知控制器: {controller_name}")
@@ -1078,6 +1086,22 @@ class MainWindow(QMainWindow):
         elif hasattr(widget, "_stop_recording"):
             widget._stop_recording()
 
+    def _sync_tail_trim(self):
+        """标定成功后只显示鱼体参数，旧服务仍使用原模式参数。"""
+        board_trim = self.tail_trim.confirmed is not None
+        for controller in self.axis_coordinator.headings.values():
+            changed = getattr(controller, 'use_tail_trim', False) != board_trim
+            controller.use_tail_trim = board_trim
+            if changed and isinstance(controller, KeyboardController) and hasattr(controller, '_param_label'):
+                controller._param_label.setText(controller._format_parameter_summary())
+                controller._offset_label.setText('转向偏置: 0.000 rad' if board_trim else
+                                                 f'偏移角度: {controller.get_base_bias():.2f} rad')
+            for widget in getattr(controller, 'legacy_bias_widgets', ()):
+                widget.setVisible(not board_trim)
+        self.tail_trim.refresh(not self.axis_coordinator.heading_enabled and
+                               not self.axis_coordinator.depth_enabled and
+                               not self.restart.busy)
+
     def _apply_main_ui_state(self):
         """根据主连接与总控制状态集中刷新主界面可操作性。"""
         state = self._fish_connection_state
@@ -1094,11 +1118,14 @@ class MainWindow(QMainWindow):
             self._control_armed = self.axis_coordinator.heading_enabled
             self._set_control_checkbox(self._control_armed)
             depth_enabled = self.axis_coordinator.depth_enabled
+            if not connected or self.tail_trim.source not in (None, self.communication):
+                self.tail_trim.reset()
+            self._sync_tail_trim()
             for widget in (self.depth_enable_checkbox, self.depth_control_action):
                 widget.blockSignals(True)
                 widget.setChecked(depth_enabled)
                 widget.blockSignals(False)
-                widget.setEnabled(connected)
+                widget.setEnabled(connected and not self.tail_trim.pending)
             self.depth_controller_combo.setEnabled(not depth_enabled)
             self.depth_widget_container.setEnabled(depth_enabled)
             self.axis_coordinator.depth._set_parameter_widgets_enabled(depth_enabled)
@@ -1123,7 +1150,8 @@ class MainWindow(QMainWindow):
             if widget is not None:
                 widget.setEnabled(idle)
 
-        self.enable_control_checkbox.setEnabled(connected)
+        self.enable_control_checkbox.setEnabled(connected and not (
+            self.axis_coordinator is not None and self.tail_trim.pending))
         self.controller_widget_container.setEnabled(self._control_armed)
         self.controller_combo.setEnabled(not self._control_armed)
         for action in self.controller_actions.values():
@@ -1139,6 +1167,8 @@ class MainWindow(QMainWindow):
 
     def _set_control_armed(self, armed, send_stop=True):
         """幂等地启用/停用当前控制器，停用前优先发安全停止帧。"""
+        if armed and self.axis_coordinator is not None and self.tail_trim.pending:
+            return False
         if not armed and hasattr(self, '_pressed_keys'):
             self._pressed_keys.clear()
             self.key_status_label.setText('当前按键：无')
@@ -1201,7 +1231,7 @@ class MainWindow(QMainWindow):
 
     def _set_depth_control_armed(self, armed):
         """Independently start/stop depth PID without arming or changing heading control."""
-        if self.axis_coordinator is None:
+        if self.axis_coordinator is None or (armed and self.tail_trim.pending):
             return False
         self.axis_coordinator.set_connected(bool(self._fish_connection_state == 'connected'
             and self.communication and self.communication.connected))
@@ -1515,6 +1545,13 @@ class MainWindow(QMainWindow):
         """Consume only the current connection's telemetry, exclusively on the GUI thread."""
         if source is not self.communication or self._fish_connection_state != 'connected':
             return
+        if self.variant == 'dual':
+            if state.get('type') == 'tail_trim_ack':
+                self.tail_trim.acknowledge(source, state)
+                return
+            if 'tail_trim' in state:
+                self.tail_trim.readback(source, state['tail_trim'],
+                                        self.controllers['keyboard'].get_base_bias())
         self.restart.last_state = (source, state, received_at)
         self.restart.refresh()
         if self.variant == 'single' and state.get('control_protocol') == 'fish_board_binary_v1':
@@ -1721,6 +1758,9 @@ class MainWindow(QMainWindow):
     def _save_current_parameters(self):
         """只触发当前已启用的参数区，不启动控制、实验或胸鳍设定。"""
         focus = self.focusWidget()
+        if self.axis_coordinator and focus and self.tail_trim.isAncestorOf(focus):
+            self.tail_trim.submit()
+            return
         heading = self.current_controller
         experiment = getattr(heading, '_experiment_group', None)
         if experiment and focus and experiment.isAncestorOf(focus) and experiment.isEnabled():

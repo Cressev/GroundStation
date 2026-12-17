@@ -167,6 +167,8 @@ class ControlCoordinator(QObject):
             self.status_changed.emit('航向指令包含非法数值，已拒绝')
             return
         self._heading_snapshot = deepcopy(command)
+        # 在来源仍确定时分离转向量，旧 tail_offset 保留用于未标定的鱼。
+        self._heading_snapshot.tail_turn = round(command.tail_offset - self.heading.get_base_bias(), 7)
         self._safe_phase = getattr(command, 'tail_phase_diff', 1.57)
         self._safe_kappa = getattr(command, 'tail_kappa', 0.5)
         if not self.depth_enabled:
@@ -207,6 +209,7 @@ class ControlCoordinator(QObject):
             return
         source = self._heading_snapshot if self.heading_enabled else None
         command = ControlCommand(freq=0.0, amp=0.0, offset=self._safe_offset)
+        command.tail_turn = source.tail_turn if source is not None else 0.
         command.tail_phase_diff = self._safe_phase
         command.tail_kappa = self._safe_kappa
         if source is not None:

@@ -60,6 +60,9 @@ def test_options_are_server_supplied_and_apply_changes_capture(view):
 def test_resolution_change_is_blocked_during_capture_or_recording(view, on, recording):
     """Changing dimensions must never silently reopen a camera or mix a recording."""
     state(view, camera_on=on)
+    # The first source announcement now requests calibration on a cache miss.
+    assert view.commands == ['GET_CALIBRATION']
+    view.commands.clear()
     view.recording = recording
     view._apply_ui_state()
     view.resolution_combo.setCurrentIndex(1)

@@ -239,14 +239,14 @@ class KeyboardController(ControllerBase):
         self._param_inputs = {}
         fields = {}
 
-        def add_spin(row, key, label, minimum, maximum, step, suffix):
+        def add_spin(row, key, label, minimum, maximum, step, suffix, decimals=3):
             label_widget = QLabel(label)
             label_widget.setMinimumWidth(58)
             input_layout.addWidget(label_widget, row, 0)
             spin = NoWheelDoubleSpinBox()
             spin.setRange(minimum, maximum)
             spin.setSingleStep(step)
-            spin.setDecimals(3)
+            spin.setDecimals(decimals)
             spin.setValue(self._keyboard_params[key])
             spin.setSuffix(suffix)
             spin.setMinimumWidth(112)
@@ -257,7 +257,7 @@ class KeyboardController(ControllerBase):
             input_layout.addWidget(spin, row, 1)
 
         add_spin(0, "base_bias", "基础偏置", CONTROL_LIMITS["tail_offset"]["min"],
-                 CONTROL_LIMITS["tail_offset"]["max"], 0.01, " rad")
+                 CONTROL_LIMITS["tail_offset"]["max"], 0.0001, " rad", decimals=4)
         add_spin(1, "slow_frequency", "慢频", CONTROL_LIMITS["tail_frequency"]["min"],
                  CONTROL_LIMITS["tail_frequency"]["max"], 0.1, " Hz")
         add_spin(2, "slow_amplitude", "慢幅", CONTROL_LIMITS["tail_amplitude"]["min"],
@@ -337,28 +337,38 @@ class KeyboardController(ControllerBase):
             self._experiment_kind = NoWheelComboBox()
             self._experiment_kind.addItem("仅偏置", "bias")
             if self._enable_kappa:
-                self._experiment_kind.addItem("仅 κ（直接使用所设值）", "kappa")
+                self._experiment_kind.addItem("仅 κ", "kappa")
+                self._experiment_kind.addItem("偏置 + κ", "combined")
             self._experiment_direction = NoWheelComboBox()
-            self._experiment_direction.addItem("负偏置", -1)
-            self._experiment_direction.addItem("正偏置", 1)
+            self._experiment_direction.addItem("左（负偏置）", -1)
+            self._experiment_direction.addItem("右（正偏置）", 1)
+            self._experiment_kappa_choice = NoWheelComboBox()
+            self._experiment_kappa_choice.addItem("κ（上方设定值）", "kappa")
+            self._experiment_kappa_choice.addItem("1−κ（互补值）", "complement")
+            self._experiment_kappa_choice.setEnabled(False)
+            self._experiment_kind.currentIndexChanged.connect(self._update_experiment_choices)
             self._experiment_straight = NoWheelDoubleSpinBox()
-            self._experiment_straight.setRange(0.1, 300.0)
+            self._experiment_straight.setRange(0.0, 300.0)
+            self._experiment_straight.setToolTip("设为 0 秒时直接转弯")
             self._experiment_straight.setValue(5.0)
             self._experiment_straight.setSuffix(" s")
             self._experiment_turn = NoWheelDoubleSpinBox()
-            self._experiment_turn.setRange(0.1, 300.0)
+            self._experiment_turn.setRange(0.0, 300.0)
+            self._experiment_turn.setToolTip("设为 0 秒时只直游，到时自动停止")
             self._experiment_turn.setValue(5.0)
             self._experiment_turn.setSuffix(" s")
             self._experiment_path = self._params_path.with_name(
                 f'{self._params_path.stem}_experiment.json')
             self._restore_experiment_inputs()
-            for combo in (self._experiment_speed, self._experiment_kind, self._experiment_direction):
+            for combo in (self._experiment_speed, self._experiment_kind, self._experiment_direction,
+                          self._experiment_kappa_choice):
                 combo.currentIndexChanged.connect(self._save_experiment_inputs)
             for spin in (self._experiment_straight, self._experiment_turn):
                 spin.setKeyboardTracking(False)
                 spin.valueChanged.connect(self._save_experiment_inputs)
             experiment_fields = {"速度": self._experiment_speed, "实验类型": self._experiment_kind,
-                                 "偏置方向": self._experiment_direction, "直游时长": self._experiment_straight,
+                                 "偏置方向": self._experiment_direction, "κ选择": self._experiment_kappa_choice,
+                                 "直游时长": self._experiment_straight,
                                  "转弯时长": self._experiment_turn}
             self._experiment_saved = self._track_parameters('自动转弯实验', experiment_fields)
             for row, (label, control) in enumerate(experiment_fields.items()):
@@ -368,11 +378,18 @@ class KeyboardController(ControllerBase):
             start_experiment.clicked.connect(self._start_experiment_from_widget)
             stop_experiment = QPushButton("停止实验")
             stop_experiment.clicked.connect(self.stop_motion)
-            experiment_layout.addWidget(start_experiment, 5, 0)
-            experiment_layout.addWidget(stop_experiment, 5, 1)
+            self._experiment_plan = QLabel()
+            self._experiment_plan.setWordWrap(True)
+            experiment_layout.addWidget(self._experiment_plan, 6, 0, 1, 2)
+            self._refresh_experiment_plan()
+            experiment_layout.addWidget(start_experiment, 7, 0)
+            experiment_layout.addWidget(stop_experiment, 7, 1)
             self._experiment_label = QLabel("实验状态：未运行")
             self._experiment_label.setWordWrap(True)
-            experiment_layout.addWidget(self._experiment_label, 6, 0, 1, 2)
+            experiment_layout.addWidget(self._experiment_label, 8, 0, 1, 2)
+            experiment_hint = QLabel("实验按“实验类型”执行，与手动转弯模式独立。慢转、快转和 κ 需在上方应用。实验中修改的参数下次生效。")
+            experiment_hint.setWordWrap(True)
+            experiment_layout.addWidget(experiment_hint, 9, 0, 1, 2)
             layout.addWidget(experiment_group)
         
         # 当前参数显示
@@ -382,7 +399,7 @@ class KeyboardController(ControllerBase):
         self._motion_label = QLabel(f"运动状态: 停止")
         self._freq_label = QLabel(f"摆尾频率: {self._current_command.tail_frequency:.2f} Hz")
         self._amp_label = QLabel(f"摆尾幅度: {self._current_command.tail_amplitude:.2f} rad")
-        self._offset_label = QLabel(f"偏移角度: {self._current_command.tail_offset:.2f} rad")
+        self._offset_label = QLabel(f"偏移角度: {self._current_command.tail_offset:.4f} rad")
         self._pec_label = QLabel(f"胸鳍脉宽: {self._pec_angle} μs")
         self._kappa_label = QLabel("去程占比 κ: 0.500（停止）")
         self._param_label = QLabel(self._format_parameter_summary())
@@ -450,6 +467,8 @@ class KeyboardController(ControllerBase):
         }
         if hasattr(self, "_param_label"):
             self._param_label.setText(self._format_parameter_summary())
+        if hasattr(self, "_experiment_plan"):
+            self._refresh_experiment_plan()
 
     def _apply_parameters_from_widget(self):
         """从界面读取参数，点击应用后才生效。"""
@@ -514,7 +533,7 @@ class KeyboardController(ControllerBase):
         p = self._keyboard_params
         return (
             "参数: "
-            f"base={p['base_bias']:.3f}, "
+            f"base={p['base_bias']:.4f}, "
             f"慢速 f={p['slow_frequency']:.2f} A={p['slow_amplitude']:.3f} turn={p['slow_turn_bias']:.3f}, "
             f"快速 f={p['fast_frequency']:.2f} A={p['fast_amplitude']:.3f} turn={p['fast_turn_bias']:.3f}"
             + (f", κ={p['tail_kappa']:.3f}, 模式="
@@ -583,7 +602,8 @@ class KeyboardController(ControllerBase):
             self.status_changed.emit(f'自动转弯实验参数读取失败，使用默认值：{error}')
             return
         for key, combo in (('speed', self._experiment_speed), ('kind', self._experiment_kind),
-                           ('direction', self._experiment_direction)):
+                           ('direction', self._experiment_direction),
+                           ('kappa_choice', self._experiment_kappa_choice)):
             value = saved.get(key)
             for index in range(combo.count()):
                 option = combo.itemData(index)
@@ -596,20 +616,68 @@ class KeyboardController(ControllerBase):
                 spin.setValue(value)
 
     def _experiment_inputs(self):
-        """读取下一次实验使用的五项输入，不包含运行状态和开环参数。"""
+        """读取下一次实验使用的输入，不包含运行状态和开环参数。"""
         return dict(speed=self._experiment_speed.currentData(),
                     kind=self._experiment_kind.currentData(),
                     direction=self._experiment_direction.currentData(),
+                    kappa_choice=self._experiment_kappa_choice.currentData(),
                     straight=self._experiment_straight.value(),
                     turn=self._experiment_turn.value())
 
     def _save_experiment_inputs(self):
         """实验设置独立写入，不触发应用键盘参数、重新计时或发送命令。"""
+        self._refresh_experiment_plan()
         try:
             write_control_parameters(self._experiment_path, self._experiment_inputs())
             self._experiment_saved()
         except (OSError, ValueError) as error:
             self.status_changed.emit(f'自动转弯实验参数保存失败：{error}')
+
+    @staticmethod
+    def _experiment_turn_values(inputs, params):
+        """实验预览与实际命令共用同一套转向规则，返回附加偏置和 κ。"""
+        kind = inputs["kind"]
+        bias = 0.0
+        kappa = 0.5
+        if kind in ("bias", "combined"):
+            bias = inputs["direction"] * params[inputs["speed"] + "_turn_bias"]
+        if kind in ("kappa", "combined"):
+            complement = (inputs["direction"] > 0 if kind == "combined"
+                          else inputs.get("kappa_choice") == "complement")
+            kappa = params["tail_kappa"]
+            if complement:
+                kappa = round(1.0 - kappa, 12)
+        return bias or 0.0, kappa
+
+    def _refresh_experiment_plan(self):
+        inputs = self._experiment_inputs()
+        bias, kappa = self._experiment_turn_values(inputs, self._keyboard_params)
+        straight, turn = inputs["straight"], inputs["turn"]
+        warning = False
+        if not turn:
+            text = f"下次启动将直游 {straight:g} 秒后停止" if straight else "直游和转弯时长不能同时为 0 秒"
+            warning = not straight
+        else:
+            text = f"下次启动的转弯段　附加偏置 {bias:+.3f} rad，κ={kappa:.3f}"
+            if bias == 0 and kappa == 0.5:
+                warning = True
+                field = "慢转" if inputs["speed"] == "slow" else "快转"
+                if inputs["kind"] == "bias":
+                    reason = f"仅偏置且{field}为 0"
+                    if self._enable_kappa and self._keyboard_params["tail_kappa"] != 0.5:
+                        reason += "。如需按 κ 转弯，请将实验类型选为“仅 κ”"
+                elif inputs["kind"] == "kappa":
+                    reason = "仅 κ 且 κ 为 0.500"
+                else:
+                    reason = f"{field}为 0 且 κ 为 0.500"
+                text = f"转弯段仍会直游。{reason}。"
+        self._experiment_plan.setText(text)
+        self._experiment_plan.setStyleSheet("color: #b64909; font-weight: bold" if warning else "")
+
+    def _update_experiment_choices(self):
+        kind = self._experiment_kind.currentData()
+        self._experiment_direction.setEnabled(kind in ('bias', 'combined'))
+        self._experiment_kappa_choice.setEnabled(kind == 'kappa')
 
     def _start_experiment_from_widget(self):
         """仅在鱼型支持且控制已启动时开启定时实验。"""
@@ -619,16 +687,30 @@ class KeyboardController(ControllerBase):
         if not self._active:
             self.status_changed.emit("请先连接机器鱼并启动键盘航向控制")
             return
+        self._experiment_straight.interpretText()
+        self._experiment_turn.interpretText()
         params = dict(self._keyboard_params)
         inputs = self._experiment_inputs()
+        if inputs["straight"] == 0 and inputs["turn"] == 0:
+            message = "直游和转弯时长不能同时为 0 秒"
+            if self._experiment is None:
+                self._experiment_label.setText(message)
+            self.status_changed.emit(message)
+            return
         speed = inputs['speed']
         if params[speed + "_frequency"] <= 0 or params[speed + "_amplitude"] <= 0:
             self.status_changed.emit("实验频率和幅度必须大于零，请先应用参数")
             return
-        self._experiment = dict(params=params, **inputs, started=time.monotonic(), stage="straight")
-        self._motion_state = speed + "_forward"
+        straight_first = inputs["straight"] > 0
+        self._experiment = dict(params=params, **inputs, started=time.monotonic(),
+                                stage="straight" if straight_first else "turn")
+        if straight_first:
+            self._motion_state = speed + "_forward"
+        else:
+            self._motion_state = speed + ("_left" if inputs["direction"] < 0 else "_right")
         self._last_sent_command = None
-        self.status_changed.emit(f"自动实验开始：直游，地面站时间 {time.time():.3f}")
+        stage_label = "直游" if straight_first else "转弯"
+        self.status_changed.emit(f"自动实验开始：{stage_label}，地面站时间 {time.time():.3f}")
         self._update_control()
 
     def stop_motion(self):
@@ -708,10 +790,21 @@ class KeyboardController(ControllerBase):
             elif elapsed >= experiment["straight"] and experiment["stage"] == "straight":
                 experiment["stage"] = "turn"
                 self._motion_state = experiment["speed"] + ("_left" if experiment["direction"] < 0 else "_right")
-                self.status_changed.emit(f"自动实验切换转弯，地面站时间 {time.time():.3f}")
+                bias, kappa = self._experiment_turn_values(experiment, experiment["params"])
+                if bias or kappa != 0.5:
+                    # A small change may otherwise be hidden by command deduplication.
+                    self._last_sent_command = None
+                self.status_changed.emit(
+                    f"自动实验切换转弯，地面站时间 {time.time():.3f}，附加偏置 {bias:+.3f} rad，κ={kappa:.3f}")
             if experiment is not None and hasattr(self, "_experiment_label"):
-                stage = "直游" if experiment["stage"] == "straight" else "转弯"
-                self._experiment_label.setText(f"实验状态：{stage}，已运行 {elapsed:.1f} s")
+                deadline = experiment["straight"]
+                stage = "直游"
+                if experiment["stage"] == "turn":
+                    deadline += experiment["turn"]
+                    values = self._experiment_turn_values(experiment, experiment["params"])
+                    stage = "转弯段（仍为直游）" if values == (0, 0.5) else "转弯"
+                remaining = math.ceil((deadline - elapsed) * 10) / 10
+                self._experiment_label.setText(f"实验状态：{stage}，剩余 {remaining:.1f} s")
 
         # Q/E 控制胸鳍脉宽（增量式，长按生效）。仅按键调节时才回写输入框，
         # 避免 100 ms 控制定时器覆盖用户尚未提交的手动输入。
@@ -771,15 +864,16 @@ class KeyboardController(ControllerBase):
             use_set_kappa = self._motion_state.endswith("left")
             if turn_direction < 0:
                 use_set_kappa = not use_set_kappa
-            self._current_command.tail_kappa = kappa if use_set_kappa else 1.0 - kappa
+            self._current_command.tail_kappa = kappa if use_set_kappa else round(1.0 - kappa, 12)
 
         if experiment is not None and experiment["stage"] == "turn":
-            if experiment["kind"] == "bias":
-                self._current_command.tail_kappa = 0.5
-                self._current_command.tail_offset = p["base_bias"] + experiment["direction"] * p[experiment["speed"] + "_turn_bias"]
-            else:
-                self._current_command.tail_offset = p["base_bias"]
-                self._current_command.tail_kappa = p["tail_kappa"]
+            bias, kappa = self._experiment_turn_values(experiment, p)
+            self._current_command.tail_offset = p["base_bias"] + bias
+            self._current_command.tail_kappa = kappa
+            if bias == 0 and kappa == 0.5:
+                motion_label_text = "转弯段仍为直游"
+            elif experiment["kind"] != "bias":
+                motion_label_text = "自动偏置 + κ 转弯" if experiment["kind"] == "combined" else "自动 κ 转弯"
 
         # 偏置限幅: ±0.5的转向范围以基础偏置为中位, 而不是绝对零位
         # (舵机摆幅围绕偏置中心, 因此合成偏置允许越过绝对±0.5, 最大到±1.0)
@@ -797,7 +891,7 @@ class KeyboardController(ControllerBase):
         if hasattr(self, '_freq_label'):
             self._freq_label.setText(f"摆尾频率: {self._current_command.tail_frequency:.2f} Hz")
             self._amp_label.setText(f"摆尾幅度: {self._current_command.tail_amplitude:.2f} rad")
-            self._offset_label.setText(f"偏移角度: {self._current_command.tail_offset:.2f} rad")
+            self._offset_label.setText(f"偏移角度: {self._current_command.tail_offset:.4f} rad")
             self._pec_label.setText(f"胸鳍脉宽: {self._pec_angle} μs")
             freq = self._current_command.tail_frequency
             kappa = self._current_command.tail_kappa
@@ -812,7 +906,7 @@ class KeyboardController(ControllerBase):
         current_cmd_tuple = (
             round(self._current_command.tail_frequency, 2),
             round(self._current_command.tail_amplitude, 2), 
-            round(self._current_command.tail_offset, 2),
+            round(self._current_command.tail_offset, 4),
             round(self._current_command.tail_phase_diff, 3),
             round(self._current_command.tail_kappa, 3),
             self._pec_angle

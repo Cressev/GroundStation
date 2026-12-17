@@ -33,3 +33,11 @@ keyboard_params_single.json
 keyboard_params_dual.json
 keyboard_params*_experiment.json
 .keyboard_params_*.tmp
+# 独立采集环境和本机实验数据
+/相机采集/运行环境/
+/相机采集/标定依赖/
+/相机采集/录像/
+/相机采集/标定结果/
+/相机采集/程序/_*/
+/相机采集/程序/*.lock
+/相机采集/程序/camera_config.json

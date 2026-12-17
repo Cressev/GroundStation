@@ -1,0 +1,21 @@
+{
+  "global_fps": 30,
+  "global_size": [
+    2592,
+    1944
+  ],
+  "global_devices": [],
+  "daheng_profiles": {},
+  "duration_seconds": 16.4,
+  "output_directory": "录像",
+  "high_speed": {
+    "model": "MIKROTRON MotionBLITZ Cube4 CAMMC1340",
+    "width": 1280,
+    "height": 1024,
+    "fps": 200,
+    "shutter_us": 1001,
+    "black_level": 28,
+    "gain": 4,
+    "max_record_seconds": 16.4
+  }
+}

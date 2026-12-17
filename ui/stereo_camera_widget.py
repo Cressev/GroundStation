@@ -28,7 +28,7 @@ import queue
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QGroupBox, QMessageBox, QGridLayout,
                              QFileDialog, QSizePolicy, QScrollArea, QFrame, QLineEdit, QComboBox)
-from PyQt5.QtCore import QThread, QTimer, pyqtSignal, Qt, pyqtSlot, QSettings
+from PyQt5.QtCore import QIODevice, QSaveFile, QThread, QTimer, pyqtSignal, Qt, pyqtSlot, QSettings
 from PyQt5.QtGui import QImage, QPixmap, QFont
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,7 +41,37 @@ from stereo.calculation import (StereoCalculator, StereoPreview, display_to_rect
 from stereo.worker import StereoWorker
 from stereo.recording import RealtimeVideoWriter, TimestampedJpegWriter, convert_to_h264
 from ui.numeric_inputs import NoWheelSpinBox, NoWheelComboBox
+from ui import save_paths
 from ui.save_paths import default_export_path, validate_label
+
+BOARD_NPZ_LIMIT = 8 * 1024 * 1024
+
+
+def _cached_board_npz(digest):
+    """Only called with a validated source SHA. Never substitute a different fish's NPZ."""
+    path = save_paths.ROOT / 'stereo_calibration' / (digest + '.npz')
+    try:
+        with path.open('rb') as stream:
+            data = stream.read(BOARD_NPZ_LIMIT + 1)
+    except OSError:
+        return None
+    if len(data) <= BOARD_NPZ_LIMIT and hashlib.sha256(data).hexdigest() == digest:
+        return dict(data=data, sha256=digest)
+    return None
+
+
+def _cache_board_npz(digest, data):
+    """An unavailable disk cache must not interrupt the video stream."""
+    folder = save_paths.ROOT / 'stereo_calibration'
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        target = QSaveFile(str(folder / (digest + '.npz')))
+        if (not target.open(QIODevice.WriteOnly) or target.write(data) != len(data)
+                or not target.commit()):
+            raise OSError(target.errorString())
+    except OSError as exc:
+        print(f'双目标定缓存写入失败: {exc}')
+
 
 # 画布布局常量（与 pico_stereo.stereo_lib 保持一致）
 CANVAS_W, CANVAS_H = 1280, 960
@@ -1550,8 +1580,7 @@ class StereoFishCameraWidget(QWidget):
             self.camera_state_label.setText("摄像头: 查询中…")
             self._set_video_placeholder("已连接到视频服务\n正在查询摄像头状态…")
             self.stream_client.send_command("GET_STATE")
-            if not self._calibration_path:
-                self.stream_client.send_command("GET_CALIBRATION")
+            # Wait for node_state so a verified cache hit avoids the large transfer.
             self._apply_ui_state()
         else:
             if self.recording:
@@ -1643,7 +1672,7 @@ class StereoFishCameraWidget(QWidget):
         if self._stream_state != 'connected' or metadata.get('connection_id') != self.stream_client.connection_id:
             return
         try:
-            if metadata.get('bytes') != len(data) or len(data) > 8*1024*1024:
+            if metadata.get('bytes') != len(data) or len(data) > BOARD_NPZ_LIMIT:
                 raise ValueError('板端NPZ长度不正确')
             digest = hashlib.sha256(data).hexdigest()
             if digest != metadata.get('sha256'):
@@ -1651,6 +1680,8 @@ class StereoFishCameraWidget(QWidget):
             if self._source_descriptor and digest != self._source_descriptor['sha256']:
                 raise ValueError('板端NPZ不属于当前视频源')
             self._board_calibration = dict(data=data, sha256=digest)
+            if self._source_descriptor:
+                _cache_board_npz(digest, data)
             if not self._calibration_path:
                 self._activate_calibration()
         except Exception as exc:
@@ -1674,12 +1705,18 @@ class StereoFishCameraWidget(QWidget):
         descriptor = dict(sha256=digest, width=width, height=height)
         if descriptor == self._source_descriptor:
             return
-        previous = self._source_descriptor
         self._source_descriptor = descriptor
         if self._board_calibration and self._board_calibration['sha256'] != digest:
             self._board_calibration = None
+        if not self._calibration_path:
+            self._ensure_board_calibration()
         self._activate_calibration()
-        if previous is not None and not self._calibration_path and self._board_calibration is None:
+
+    def _ensure_board_calibration(self):
+        if self._source_descriptor is None or self._board_calibration is not None:
+            return
+        self._board_calibration = _cached_board_npz(self._source_descriptor['sha256'])
+        if self._board_calibration is None:
             self.stream_client.send_command('GET_CALIBRATION')
 
     def _install_calibration_model(self, model):
@@ -1816,10 +1853,10 @@ class StereoFishCameraWidget(QWidget):
             return
         self._calibration_path = self._calibration_restore_error = ''
         self._chosen_calibration = None
+        if self._stream_state == 'connected':
+            self._ensure_board_calibration()
         self._activate_calibration()
         self._remember_calibration_selection()
-        if self._stream_state == 'connected' and self._board_calibration is None:
-            self.stream_client.send_command('GET_CALIBRATION')
 
     def _submit_stereo(self, metadata, jpeg):
         """Network-thread callback: submit bytes only, never touch Qt or run SGBM."""

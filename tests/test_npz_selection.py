@@ -44,6 +44,43 @@ def announce(view, board_bytes):
     return dict(connection_id=view.stream_client.connection_id, sha256=digest, bytes=len(board_bytes))
 
 
+def test_auto_calibration_skips_large_download_only_for_verified_source(widget):
+    board = npz_bytes()
+    widget.set_fish_connection_available(True)
+    widget._on_connection_status(True, 'connected')
+    assert widget.commands == ['GET_STATE']
+    metadata = announce(widget, board)
+    announce(widget, board)
+    assert widget.commands.count('GET_CALIBRATION') == 1
+    widget._on_calibration(metadata, board)
+    widget._reset_remote_state()
+    widget.commands.clear()
+    widget.stream_client.connection_id += 1
+    widget._on_connection_status(True, 'connected')
+    announce(widget, board)
+    assert widget.commands == ['GET_STATE']
+    assert widget._local_model.sha256 == metadata['sha256']
+    announce(widget, npz_bytes(scale=1.4))
+    assert widget._local_model is None
+    assert widget.commands == ['GET_STATE', 'GET_CALIBRATION']
+
+
+def test_corrupt_cache_refetches_without_enabling_ranging(widget):
+    from ui import save_paths
+    board = npz_bytes()
+    metadata = announce(widget, board)
+    widget._on_calibration(metadata, board)
+    widget._reset_remote_state()
+    widget.commands.clear()
+    path = save_paths.ROOT / 'stereo_calibration' / (metadata['sha256'] + '.npz')
+    path.write_bytes(npz_bytes(scale=2))
+    announce(widget, board)
+    assert widget.commands == ['GET_CALIBRATION']
+    assert widget._local_model is None
+    widget._on_calibration(metadata, board)
+    assert path.read_bytes() == board
+
+
 def test_model_binds_capture_hash_separately_from_selected_npz():
     """Different environment files must work without accepting a different video source."""
     board, local = npz_bytes(), npz_bytes(scale=1.3)

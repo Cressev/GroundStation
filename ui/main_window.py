@@ -32,6 +32,7 @@ from ui.video_display import VideoMonitorWidget
 from ui.stereo_camera_widget import StereoFishCameraWidget
 from ui.image_enhancement_widget import ImageEnhancementWidget
 from ui.top_camera_tracking import TopCameraTrackingWidget
+from ui.global_capture import GlobalCapturePage
 from ui.depth_panel import DepthPanel
 from ui.connection_store import ConnectionStore
 from ui.heartbeat_light import HeartbeatLight
@@ -221,6 +222,8 @@ class MainWindow(QMainWindow):
             self.video_widget = VideoMonitorWidget()
             center_tabs.addTab(self.video_widget, "视频监控")
         
+        self.global_capture = GlobalCapturePage()
+        center_tabs.addTab(self.global_capture, "全局标定和录像")
         center_layout.addWidget(center_tabs)
         self.main_splitter.addWidget(center_widget)
         
@@ -1889,6 +1892,10 @@ class MainWindow(QMainWindow):
         if self.restart.busy:
             event.ignore()
             self.restart.dialog.show()
+            return
+        if not self.global_capture.shutdown():
+            self.center_tabs.setCurrentWidget(self.global_capture)
+            event.ignore()
             return
         self._save_splitter_sizes()
         if hasattr(self, 'top_camera_widget'):

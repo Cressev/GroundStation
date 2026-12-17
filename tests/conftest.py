@@ -14,6 +14,7 @@ def isolated_keyboard_parameters(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def isolated_stereo_settings(monkeypatch, tmp_path):
     """Use one temporary INI per test, shared only by that test's widget instances."""
+    monkeypatch.setattr('ui.save_paths.ROOT', tmp_path/'saved_data')
     path = str(tmp_path/'stereo-settings.ini')
 
     class IsolatedSettings(QSettings):

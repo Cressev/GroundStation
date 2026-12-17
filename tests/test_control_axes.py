@@ -72,6 +72,127 @@ def test_disconnected_channels_cannot_start(axes):
     assert not keyboard.active and not depth.active and not outputs
 
 
+@pytest.mark.parametrize('mode', ['kappa', 'combined'])
+@pytest.mark.parametrize('value', [0.1, 0.9])
+def test_keyboard_kappa_endpoints_pass_coordinator(axes, mode, value):
+    hub, keyboard, xbox, depth, clock, backend, outputs = axes
+    keyboard.set_keyboard_parameters(0, 1, .2, .1, 2, .3, .2,
+                                     tail_kappa=value, turn_mode=mode)
+    hub.set_connected(True)
+    assert hub.set_heading_enabled(True)
+    for key, expected in [('a', value), ('d', 1 - value)]:
+        before = len(outputs)
+        keyboard.handle_key_press(key)
+        keyboard._update_control()
+        assert len(outputs) > before
+        assert outputs[-1].tail_kappa == pytest.approx(expected)
+        assert .1 <= outputs[-1].tail_kappa <= .9
+
+
+@pytest.mark.parametrize('choice,expected', [('kappa', .9), ('complement', .1)])
+def test_timed_kappa_choice_passes_coordinator_and_locks_parameters(axes, choice, expected, monkeypatch):
+    hub, keyboard, xbox, depth, clock, backend, outputs = axes
+    clock.now = 100
+    monkeypatch.setattr('controllers.base.time.monotonic', clock)
+    keyboard.set_keyboard_parameters(.1, 1, .2, .15, 2, .3, .2, tail_kappa=.9, turn_mode='bias')
+    hub.set_connected(True)
+    assert hub.set_heading_enabled(True)
+    keyboard._experiment_kind.setCurrentIndex(keyboard._experiment_kind.findData('kappa'))
+    assert not keyboard._experiment_direction.isEnabled()
+    assert keyboard._experiment_kappa_choice.isEnabled()
+    keyboard._experiment_kappa_choice.setCurrentIndex(keyboard._experiment_kappa_choice.findData(choice))
+    keyboard._experiment_straight.setValue(1)
+    keyboard._start_experiment_from_widget()
+    assert outputs[-1].tail_kappa == .5
+    keyboard.set_keyboard_parameters(0, 1, .2, .1, 2, .3, .2, tail_kappa=.6)
+    clock.now += 1.1
+    before = len(outputs)
+    keyboard._update_control()
+    assert len(outputs) > before
+    assert outputs[-1].tail_kappa == pytest.approx(expected)
+    assert outputs[-1].tail_offset == pytest.approx(.1)
+
+
+@pytest.mark.parametrize('direction,expected_kappa', [(-1, .9), (1, .1)])
+def test_timed_combined_turn_passes_selected_bias_and_kappa(axes, direction, expected_kappa, monkeypatch):
+    hub, keyboard, xbox, depth, clock, backend, outputs = axes
+    monkeypatch.setattr('controllers.base.time.monotonic', clock)
+    keyboard.set_keyboard_parameters(.1, 1, .2, .15, 2, .3, .2, tail_kappa=.9)
+    hub.set_connected(True)
+    assert hub.set_heading_enabled(True)
+    keyboard._experiment_kind.setCurrentIndex(keyboard._experiment_kind.findData('combined'))
+    assert keyboard._experiment_direction.isEnabled()
+    assert not keyboard._experiment_kappa_choice.isEnabled()
+    keyboard._experiment_direction.setCurrentIndex(keyboard._experiment_direction.findData(direction))
+    keyboard._experiment_straight.setValue(1)
+    keyboard._start_experiment_from_widget()
+    assert outputs[-1].tail_kappa == .5
+    assert outputs[-1].tail_offset == pytest.approx(.1)
+    clock.now += 1.1
+    before = len(outputs)
+    keyboard._update_control()
+    assert len(outputs) > before
+    assert outputs[-1].tail_kappa == pytest.approx(expected_kappa)
+    assert outputs[-1].tail_offset == pytest.approx(.1 + direction * .15)
+
+
+def test_three_second_transition_shows_effective_experiment_mode(axes, monkeypatch):
+    hub, keyboard, _, _, clock, _, outputs = axes
+    monkeypatch.setattr('controllers.base.time.monotonic', clock)
+    keyboard.set_keyboard_parameters(-.055, 3., .4, 0., 2.5, .45, .4,
+                                     tail_kappa=.1, turn_mode='kappa')
+    keyboard._experiment_straight.setValue(3)
+    keyboard._experiment_turn.setValue(100)
+    assert '仍会直游' in keyboard._experiment_plan.text()
+    assert '仅 κ' in keyboard._experiment_plan.text()
+    hub.set_connected(True)
+    assert hub.set_heading_enabled(True)
+    keyboard._start_experiment_from_widget()
+    clock.now += 3
+    keyboard._update_control()
+    assert '仍为直游' in keyboard._experiment_label.text()
+    assert outputs[-1].tail_kappa == .5
+    assert outputs[-1].tail_offset == pytest.approx(-.055)
+    keyboard.stop_motion()
+
+    keyboard._experiment_kind.setCurrentIndex(keyboard._experiment_kind.findData('kappa'))
+    assert 'κ=0.100' in keyboard._experiment_plan.text()
+    keyboard._start_experiment_from_widget()
+    assert '剩余 3.0 s' in keyboard._experiment_label.text()
+    keyboard._experiment_straight.setValue(6)
+    clock.now = 105.99
+    keyboard._update_control()
+    assert outputs[-1].tail_kappa == .5
+    assert '剩余 0.1 s' in keyboard._experiment_label.text()
+    clock.now = 106
+    keyboard._update_control()
+    assert '剩余 100.0 s' in keyboard._experiment_label.text()
+    assert outputs[-1].tail_kappa == pytest.approx(.1)
+    assert outputs[-1].tail_offset == pytest.approx(-.055)
+    clock.now = 206
+    keyboard._update_control()
+    assert outputs[-1].tail_frequency == 0
+    assert keyboard._experiment is None
+
+
+def test_bias_smaller_than_command_rounding_still_triggers_turn(axes, monkeypatch):
+    hub, keyboard, _, _, clock, _, outputs = axes
+    monkeypatch.setattr('controllers.base.time.monotonic', clock)
+    keyboard.set_keyboard_parameters(0., 3., .4, .001, 2., .4, .2)
+    keyboard._experiment_straight.setValue(3)
+    hub.set_connected(True)
+    assert hub.set_heading_enabled(True)
+    keyboard._start_experiment_from_widget()
+    before = len(outputs)
+    clock.now += 3
+    keyboard._update_control()
+    assert len(outputs) > before
+    assert outputs[-1].tail_offset == pytest.approx(-.001)
+    keyboard.handle_key_press('s')
+    keyboard._update_control()
+    assert keyboard._experiment is None and outputs[-1].tail_frequency == 0
+
+
 def test_explicit_manual_pwm_prepared_while_stopped_is_not_lost_on_start(axes):
     """Editing a manual setpoint before enabling heading remains an intentional input."""
     hub, keyboard, xbox, depth, clock, backend, outputs = axes

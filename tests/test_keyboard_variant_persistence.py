@@ -51,6 +51,30 @@ def test_edits_and_restarts_are_independent(store):
     assert legacy.read_bytes() == before
 
 
+@pytest.mark.parametrize('variant', ['single', 'dual'])
+def test_four_decimal_base_bias_round_trip(store, variant):
+    c = KeyboardController(variant=variant)
+    c.get_control_widget()
+    bias = c._param_inputs['base_bias']
+    assert c._param_inputs['slow_turn_bias'].decimals() == 3
+    assert bias.decimals() == 4
+    bias.setValue(-.116)
+    assert bias.text().endswith('1160 rad')
+    bias.stepDown()
+    assert bias.value() == pytest.approx(-.1161)
+    sent = []
+    c.control_command_generated.connect(lambda cmd: sent.append(cmd.tail_offset))
+    c._active = True
+    c._apply_parameters_from_widget()
+    assert sent == pytest.approx([-.1161])
+    assert 'base=-0.1161' in c._param_label.text()
+    assert '-0.1161 rad' in c._offset_label.text()
+    c.deactivate()
+    restored = KeyboardController(variant=variant)
+    restored.get_control_widget()
+    assert restored._param_inputs['base_bias'].value() == pytest.approx(-.1161)
+
+
 def test_existing_variant_wins_and_missing_one_is_initialized(store):
     """Migration never replaces a fish's already customized file."""
     legacy, seed = store
@@ -112,7 +136,7 @@ def test_invalid_variant_cannot_choose_arbitrary_paths(store):
 
 
 def test_experiment_survives_restart_without_apply_or_motion(windows, store):
-    """Five independent inputs survive closing the window without applying or starting."""
+    """Independent inputs survive closing the window without applying or starting."""
     make, _, _ = windows
     first = make('dual')
     keyboard = first.controllers['keyboard']
@@ -124,6 +148,7 @@ def test_experiment_survives_restart_without_apply_or_motion(windows, store):
     keyboard._experiment_speed.setCurrentIndex(1)
     keyboard._experiment_kind.setCurrentIndex(1)
     keyboard._experiment_direction.setCurrentIndex(1)
+    keyboard._experiment_kappa_choice.setCurrentIndex(1)
     keyboard._experiment_straight.setValue(8.25)
     keyboard._experiment_turn.setValue(100.)
     assert not sent and keyboard._params_path.read_bytes() == before
@@ -134,6 +159,7 @@ def test_experiment_survives_restart_without_apply_or_motion(windows, store):
     assert restored._experiment_speed.currentData() == 'fast'
     assert restored._experiment_kind.currentData() == 'kappa'
     assert restored._experiment_direction.currentData() == 1
+    assert restored._experiment_kappa_choice.currentData() == 'complement'
     assert restored._experiment_straight.value() == 8.25
     assert restored._experiment_turn.value() == 100.
     assert restored._param_inputs['slow_frequency'].value() == 1.23
@@ -174,6 +200,40 @@ def test_experiment_corrupt_json_and_write_failure(store, monkeypatch):
     assert any('保存失败' in msg for msg in messages)
 
 
+@pytest.mark.parametrize('straight,turn,stage', [(2., 0., 'straight'), (0., 2., 'turn'), (0., 0., None)])
+def test_experiment_zero_duration(store, monkeypatch, straight, turn, stage):
+    first = KeyboardController(variant='dual')
+    first.get_control_widget()
+    first._experiment_straight.setValue(straight)
+    first._experiment_turn.setValue(turn)
+    first._experiment_kind.setCurrentIndex(first._experiment_kind.findData('combined'))
+    c = KeyboardController(variant='dual')
+    c.get_control_widget()
+    assert (c._experiment_straight.value(), c._experiment_turn.value()) == (straight, turn)
+    c.set_keyboard_parameters(-.048, 2, .4, .2, 2.5, .45, .4, tail_phase_diff=1.571, tail_kappa=.1)
+    c._active = True
+    sent, messages = [], []
+    c.status_changed.connect(messages.append)
+    c.control_command_generated.connect(lambda cmd: sent.append(
+        (cmd.tail_frequency, cmd.tail_offset, cmd.tail_kappa, cmd.tail_phase_diff)))
+    clock = Mock(return_value=100.)
+    monkeypatch.setattr('controllers.base.time.monotonic', clock)
+    c._start_experiment_from_widget()
+    if stage is None:
+        assert not sent and c._experiment is None and c._motion_state == 'stop'
+        assert '不能同时' in messages[-1]
+        return
+    assert c._experiment['stage'] == stage
+    assert len(sent) == 1
+    expected = (2, -.048, .5, 1.571) if straight else (2, -.248, .1, 1.571)
+    assert sent[0] == pytest.approx(expected)
+    assert ('开始：直游' if straight else '开始：转弯') in messages[0]
+    clock.return_value = 102.
+    c._update_control()
+    assert len(sent) == 2 and sent[-1] == pytest.approx((0, -.048, .5, 1.571))
+    assert c._experiment is None and c._motion_state == 'stop'
+
+
 def test_experiment_changes_only_the_next_run(store):
     """A running experiment keeps its snapshot and never replays on restart."""
     c = KeyboardController(variant='dual')
@@ -191,5 +251,5 @@ def test_experiment_changes_only_the_next_run(store):
     fresh = KeyboardController(variant='dual')
     fresh.get_control_widget()
     assert fresh._experiment_inputs() == dict(speed='slow', kind='kappa',
-                                             direction=-1, straight=8., turn=15.)
+                                             direction=-1, kappa_choice='kappa', straight=8., turn=15.)
     assert fresh._experiment is None and not fresh.active

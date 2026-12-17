@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
         self.tail_trim.changed.connect(self._apply_main_ui_state)
         self.tail_trim.saved.connect(self._on_parameters_saved)
         self.tail_trim.error.connect(self._on_controller_status_changed)
+        self.tail_trim.notice.connect(self._on_controller_status_changed)
         heading_layout.addWidget(self.tail_trim)
         self.controller_widget_container = QWidget()
         self.controller_widget_layout = QVBoxLayout(self.controller_widget_container)
@@ -1546,12 +1547,13 @@ class MainWindow(QMainWindow):
         if source is not self.communication or self._fish_connection_state != 'connected':
             return
         if self.variant == 'dual':
-            if state.get('type') == 'tail_trim_ack':
+            if state.get('type') in ('tail_trim_ack', 'tail_preview_ack'):
                 self.tail_trim.acknowledge(source, state)
                 return
             if 'tail_trim' in state:
                 self.tail_trim.readback(source, state['tail_trim'],
-                                        self.controllers['keyboard'].get_base_bias())
+                                        self.controllers['keyboard'].get_base_bias(),
+                                        state.get('tail_preview_token'))
         self.restart.last_state = (source, state, received_at)
         self.restart.refresh()
         if self.variant == 'single' and state.get('control_protocol') == 'fish_board_binary_v1':
@@ -1675,6 +1677,14 @@ class MainWindow(QMainWindow):
     def _send_stop_command(self):
         """发送停止命令，确保机器鱼停止运动"""
         if self.axis_coordinator is not None:
+            if self.tail_trim.joint is not None:
+                # 试位不持有航向控制权，普通零幅值指令不会被接纳。
+                stop = getattr(self.communication, 'send_emergency_stop', None)
+                if callable(stop) and stop():
+                    self._log_message('已请求停止关节试位')
+                else:
+                    self._log_message('未能发送试位停止请求，请核对板端状态')
+                return
             coordinator = self.axis_coordinator
             was_active = coordinator.heading_enabled or coordinator.depth_enabled
             self._force_safe_neutral = True
@@ -1746,7 +1756,7 @@ class MainWindow(QMainWindow):
     def _on_controller_status_changed(self, message: str):
         """控制器状态改变事件"""
         self._log_message(message)
-        if '保存失败' in message or '参数错误' in message:
+        if '保存失败' in message or '参数错误' in message or '试位' in message:
             self.status_bar.showMessage(message, 3000)
 
     def _on_parameters_saved(self, title, changes):

@@ -87,6 +87,39 @@ def test_trim_rejected_no_motion(make_window):
     w.axis_coordinator.depth_enabled = False
 
 
+def test_preview_only_clicked_tail(make_window):
+    w = make_window()
+    panel, link = w.tail_trim, w.communication
+    link.preview_tail_trim = Mock(return_value=True)
+    link.send_tail_trim = Mock(return_value=True)
+    link.send_emergency_stop = Mock(return_value=True)
+    state = {'tail_trim': [-.1,.25]}
+    w._handle_board_state(link, state, time.monotonic())
+    assert not any(btn.isEnabled() for btn in panel.preview_buttons)
+    for joint, angle in [(1, -.047), (2, .032)]:
+        w._handle_board_state(link, dict(state, tail_preview_token='old'), time.monotonic())
+        (panel.front, panel.rear)[joint-1].setValue(angle)
+        w._handle_board_state(link, dict(state, tail_preview_token='new'), time.monotonic())
+        panel.preview_buttons[joint-1].click()
+        link.preview_tail_trim.assert_called_with(joint, angle, 'new', panel.pending)
+        panel.button.click()
+        assert not w._set_control_armed(True)
+        assert not w._set_depth_control_armed(True)
+        ack = dict(type='tail_preview_ack', ok=True, request_id=panel.pending,
+                   joint=joint, value=angle)
+        w._handle_board_state(link, ack, time.monotonic())
+        assert panel.cooldown.isActive() and not panel.isEnabled()
+        assert panel.confirmed == state['tail_trim']
+        if joint == 2:
+            w.all_stop_button.click()
+            link.send_emergency_stop.assert_called_once()
+        panel.cooldown.stop()
+        panel._finish_preview()
+        assert panel.isEnabled() and not panel.pending
+    link.send_tail_trim.assert_not_called()
+    assert not link.commands and link.preview_tail_trim.call_count == 2
+
+
 def test_trim_protocol():
     sock = SocketCommunication.__new__(SocketCommunication)
     sock._connected = True
@@ -96,6 +129,11 @@ def test_trim_protocol():
     sock._state_callback = Mock()
     sock._parse_sensor_data('{"type":"tail_trim_ack","ok":true}')
     sock._state_callback.assert_called_once_with({'type': 'tail_trim_ack', 'ok': True})
+    assert sock.preview_tail_trim(2, .15, 'token', 'p')
+    assert json.loads(sock.socket.sendall.call_args.args[0]) == {
+        'type':'preview_tail_trim','joint':2,'value':.15,'token':'token','request_id':'p'}
+    sock._parse_sensor_data('{"type":"tail_preview_ack","ok":true}')
+    sock._state_callback.assert_called_with({'type': 'tail_preview_ack', 'ok': True})
     assert sock.send_tail_trim([-.1,.2], 'req')
     assert json.loads(sock.socket.sendall.call_args.args[0]) == {
         'type':'set_tail_trim','values':[-.1,.2],'request_id':'req'}
